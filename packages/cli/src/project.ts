@@ -191,10 +191,12 @@ export async function inviteOwner(
     authorization: `Bearer ${conn.serviceRoleKey}`,
     'content-type': 'application/json',
   };
-  const res = await fetch(`${conn.apiUrl}/auth/v1/invite`, {
+  const inviteUrl = new URL(`${conn.apiUrl.replace(/\/+$/, '')}/auth/v1/invite`);
+  inviteUrl.searchParams.set('redirect_to', redirectTo);
+  const res = await fetch(inviteUrl.toString(), {
     method: 'POST',
     headers,
-    body: JSON.stringify({ email, data: {}, redirect_to: redirectTo }),
+    body: JSON.stringify({ email, data: {} }),
   });
   let userId: string | undefined;
   if (res.ok) {
