@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildOpenApi, routeList, routes } from '../src/index.js';
+import { adminVariantView, buildOpenApi, routeList, routes } from '../src/index.js';
 
 describe('route contracts', () => {
   it('have unique ids and unique method+path pairs', () => {
@@ -34,6 +34,23 @@ describe('route contracts', () => {
       }).data?.email,
     ).toBe('a@b.com');
     expect(body.safeParse({ cart_token: 'short', email: 'a@b.com' }).success).toBe(false);
+  });
+
+  it('keeps customs codes in admin responses and accepts older responses without them', () => {
+    const physical = {
+      weight_g: 120,
+      length_cm: 10,
+      width_cm: 8,
+      height_cm: 3,
+      requires_shipping: true,
+      hs_code: '6505.00',
+    };
+    expect(adminVariantView.shape.physical.parse(physical)).toEqual(physical);
+    expect(
+      adminVariantView.shape.physical.parse({ ...physical, hs_code: null })?.hs_code,
+    ).toBeNull();
+    const older = Object.fromEntries(Object.entries(physical).filter(([key]) => key !== 'hs_code'));
+    expect(adminVariantView.shape.physical.parse(older)).not.toHaveProperty('hs_code');
   });
 });
 
