@@ -177,7 +177,10 @@ export function registerStore(app: Hono, deps: Deps, options: AppOptions) {
     const data = await sql`
       select provider, kind, status, config, connected_at, last_error
         from sellbase.integrations where store_id = ${storeId} order by provider`;
-    return { data } as never;
+    return {
+      data,
+      notification_sender: (await deps.notificationSender?.(storeId)) ?? null,
+    } as never;
   });
 
   register(

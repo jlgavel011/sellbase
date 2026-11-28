@@ -111,7 +111,7 @@ Auth: public routes need no token; the rest need `Authorization: Bearer <staff s
 
 ## integrations
 
-- **GET /integrations** (scope: integrations:write): List integrations and their status.
+- **GET /integrations** (scope: integrations:write): List integrations and their status. Includes notification_sender, the server-resolved default email From header. Null or absent means the runtime does not report it; provider secrets are never included.
 - **POST /integrations/:provider/connect** (scope: integrations:write): Connect a provider with API keys (stored in Vault) or get a connect URL. Stripe: when the project has a public https URL and no webhook_secret is sent, the webhook endpoint is created in Stripe automatically and its secret stored in Vault. Locally, run `stripe listen --forward-to <webhooks URL>` and send its whsec_ as webhook_secret.
 - **POST /integrations/:provider/test** (scope: integrations:write): Test a provider connection and explain any error.
 - **POST /notifications/test** (scope: settings:write): Send a sample order email to check the email provider.

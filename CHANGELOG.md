@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Notification sender:** Settings → Notifications shows the server-resolved sender, including `SELLBASE_EMAIL_FROM`, instead of guessing from the store contact address. Older servers show an unknown/server-configured message. The existing protected `GET /integrations` response adds optional `notification_sender` metadata without exposing credentials.
+
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
