@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- **Hosted owner invitations:** `sellbase init --owner-email … --admin-url https://example.com/admin` sends the owner to the specified admin instead of localhost. The installer validates the destination before making changes and passes it through Supabase Auth's `redirect_to` query parameter. Local password-based owner setup is unchanged.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
+
+### What your agent should review
+
+- Add `--admin-url` to hosted install commands that invite an owner. Use the exact route (`/admin/` for the static admin), add it to **Supabase Auth → URL Configuration → Redirect URLs**, and configure the production Site URL. The option does not update Supabase Auth settings or the checkout store URL. See the [deploy guide](docs/guides/deploy.md).
 
 ## 0.3.3 — Easier to find
 

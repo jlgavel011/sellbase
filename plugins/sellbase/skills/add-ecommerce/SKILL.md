@@ -24,6 +24,8 @@ Sellbase installs **inside the user's project and Supabase**:
 npx sellbase init --yes --store-name "<store name>" --currency MXN --country MX
 ```
 
+For a hosted owner invitation, pass both `--owner-email` and `--admin-url https://example.com/admin` (use `/admin/` for the static admin). First add that exact URL to Supabase Auth's Redirect URLs and set its production Site URL. The admin URL must use HTTPS except explicit loopback URLs for development; it must not contain credentials, a query, a fragment or wildcards. Local setup creates a password-based owner and needs no admin URL. Follow the deploy guide for Auth SMTP and the compatible Supabase CLI version; Sellbase's Resend store notifications do not configure Auth emails.
+
 `init` sets up:
 
 - the `sellbase` schema, Edge Functions, the store and the owner;
