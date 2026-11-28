@@ -1,4 +1,4 @@
-import { sellbaseError, type NotifyAdapter } from '@sellbase/core';
+import { isSellbaseError, sellbaseError, type NotifyAdapter } from '@sellbase/core';
 
 /** Transactional email through Resend's REST API (fetch, no SDK). */
 export function resendNotify(options: {
@@ -66,7 +66,27 @@ export function resendNotify(options: {
       return { provider_message_id: sent.id };
     },
     async test() {
-      const domains = await call<{ data?: { name: string; status: string }[] }>('GET', '/domains');
+      let domains: { data?: { name: string; status: string }[] };
+      try {
+        domains = await call('GET', '/domains');
+      } catch (error) {
+        // Sending-only keys cannot list domains. Resend distinguishes this scope
+        // response from invalid keys (400 validation_error on non-sending endpoints)
+        // and inactive keys (403).
+        // https://resend.com/docs/api-reference/errors
+        if (
+          isSellbaseError(error) &&
+          error.details.status === 401 &&
+          error.details.resend_error === 'restricted_api_key'
+        ) {
+          return {
+            ok: true,
+            message:
+              'Resend accepted a sending-only API key. Sender verification and email delivery remain unverified; send a test email to an approved address.',
+          };
+        }
+        throw error;
+      }
       const verified = (domains.data ?? [])
         .filter((d) => d.status === 'verified')
         .map((d) => d.name);

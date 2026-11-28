@@ -6,6 +6,7 @@
 - **Hosted owner invitations:** `sellbase init --owner-email … --admin-url https://example.com/admin` sends the owner to the specified admin instead of localhost. The installer validates the destination before making changes and passes it through Supabase Auth's `redirect_to` query parameter. Local password-based owner setup is unchanged.
 - **Physical variants:** title, price and inventory edits in the admin preserve each variant's weight, dimensions, shipping flag and customs code. Shared shipping controls apply only the field changed; option edits and duplication retain variant specifications. The admin API now returns `hs_code`, and updates preserve omitted codes while explicit `null` clears them.
 - **Limited inventory:** Stripe checkout deadlines now trigger provider-confirmed cancellation. SQL cron, API jobs and booking cleanup retain stock until expiry or a terminal failure is verified; completed/pending payments and ambiguous provider errors keep their holds. Duplicate/delayed webhooks do not release consumed stock.
+- **Resend:** connection checks accept sending-only API keys without requiring account-wide access. Sender verification and delivery still require an explicit test email; invalid and inactive keys remain rejected.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
