@@ -453,6 +453,11 @@ export const esV2 = {
   },
   notificationSettings: {
     provider: 'Proveedor de correo',
+    checkingConnection: 'Comprobando la conexión del proveedor de correo…',
+    statusUnknown: 'Estado de conexión desconocido',
+    loadError: 'No se pudieron cargar los ajustes de correo. Reintenta para comprobar la conexión.',
+    refreshError:
+      'No se pudieron actualizar los ajustes de correo. Se muestra el último estado de conexión conocido.',
     connected: 'Resend conectado',
     notConnected: 'Sin conectar',
     notConnectedHint:
@@ -949,6 +954,10 @@ export const enV2: TextsV2 = {
   },
   notificationSettings: {
     provider: 'Email provider',
+    checkingConnection: 'Checking the email provider connection…',
+    statusUnknown: 'Connection status unknown',
+    loadError: 'Could not load email settings. Retry to check the connection.',
+    refreshError: 'Could not refresh email settings. Showing the last known connection status.',
     connected: 'Resend connected',
     notConnected: 'Not connected',
     notConnectedHint:

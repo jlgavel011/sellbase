@@ -8,6 +8,8 @@
 - **Limited inventory:** Stripe checkout deadlines now trigger provider-confirmed cancellation. SQL cron, API jobs and booking cleanup retain stock until expiry or a terminal failure is verified; completed/pending payments and ambiguous provider errors keep their holds. Duplicate/delayed webhooks do not release consumed stock.
 - **Resend:** connection checks accept sending-only API keys without requiring account-wide access. Sender verification and delivery still require an explicit test email; invalid and inactive keys remain rejected.
 - **Notification sender:** Settings → Notifications shows the server-resolved sender, including `SELLBASE_EMAIL_FROM`, instead of guessing from the store contact address. Older servers show an unknown/server-configured message. The existing protected `GET /integrations` response adds optional `notification_sender` metadata without exposing credentials.
+- **Notification connection status:** Notifications distinguishes loading, failed reads, and a confirmed disconnected provider. Failed reads have a retry action; background refreshes retain the last known status. Provider changes and test-email submissions wait for a usable status response.
+
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 

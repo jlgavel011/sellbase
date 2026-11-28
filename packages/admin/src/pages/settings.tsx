@@ -613,6 +613,8 @@ function NotificationSettings() {
     queryKey: ['sellbase-admin', 'integrations'],
     queryFn: () => sellbase.admin.integrations.list(),
   });
+  const hasStatus = integrations.data !== undefined;
+  const canManage = hasStatus && !integrations.isError;
   const resend = integrations.data?.data.find((i) => i.provider === 'resend');
   const connected = resend?.status === 'connected';
   const [key, setKey] = useState('');
@@ -643,7 +645,9 @@ function NotificationSettings() {
       <Card
         title={n.provider}
         actions={
-          connected ? (
+          !hasStatus ? (
+            <Badge>{integrations.isError ? n.statusUnknown : t.common.loading}</Badge>
+          ) : connected ? (
             <Badge tone="green">{n.connected}</Badge>
           ) : (
             <Badge tone="amber">{n.notConnected}</Badge>
@@ -651,7 +655,22 @@ function NotificationSettings() {
         }
       >
         <div className="sb:flex sb:flex-col sb:gap-3">
-          {!connected && <Banner tone="warning">{n.notConnectedHint}</Banner>}
+          {!integrations.isError && (!hasStatus || integrations.isFetching) && (
+            <p role="status">{n.checkingConnection}</p>
+          )}
+          {integrations.isError && (
+            <Banner tone="warning">
+              <p>{hasStatus ? n.refreshError : n.loadError}</p>
+              <Button
+                variant="secondary"
+                loading={integrations.isFetching}
+                onClick={() => void integrations.refetch()}
+              >
+                {t.common.retry}
+              </Button>
+            </Banner>
+          )}
+          {hasStatus && !connected && <Banner tone="warning">{n.notConnectedHint}</Banner>}
           {resend?.last_error && <Banner tone="critical">{resend.last_error}</Banner>}
           {connected && !editing ? (
             <div className="sb:flex sb:flex-wrap sb:items-center sb:justify-between sb:gap-2">
@@ -662,37 +681,44 @@ function NotificationSettings() {
                 />
                 Resend
               </span>
-              <Button variant="secondary" onClick={() => setEditing(true)}>
+              <Button variant="secondary" disabled={!canManage} onClick={() => setEditing(true)}>
                 {n.reconnect}
               </Button>
             </div>
-          ) : (
+          ) : hasStatus ? (
             <form
               className="sb:flex sb:flex-col sb:gap-3"
               onSubmit={(e) => {
                 e.preventDefault();
-                connect.mutate();
+                if (canManage && key.trim()) connect.mutate();
               }}
             >
               <Field label={n.apiKey} hint={n.apiKeyHint}>
                 <Input
                   type="password"
                   autoComplete="off"
+                  disabled={!canManage}
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
                 />
               </Field>
               <div>
-                <Button type="submit" disabled={!key.trim()} loading={connect.isPending}>
+                <Button
+                  type="submit"
+                  disabled={!canManage || !key.trim()}
+                  loading={connect.isPending}
+                >
                   {n.connect}
                 </Button>
               </div>
               <ErrorAlert error={connect.error} />
             </form>
+          ) : null}
+          {hasStatus && (
+            <p className="sb:text-xs sb:text-[var(--sba-text-subdued)]">
+              {from ? n.senderHint(from) : n.senderUnknown}
+            </p>
           )}
-          <p className="sb:text-xs sb:text-[var(--sba-text-subdued)]">
-            {from ? n.senderHint(from) : n.senderUnknown}
-          </p>
         </div>
       </Card>
       <Card title={n.test}>
@@ -700,7 +726,7 @@ function NotificationSettings() {
           className="sb:flex sb:flex-wrap sb:items-end sb:gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            test.mutate();
+            if (canManage && to) test.mutate();
           }}
         >
           <Field label={n.testTo} className="sb:min-w-56 sb:flex-1">
@@ -710,7 +736,7 @@ function NotificationSettings() {
             type="submit"
             variant="secondary"
             icon="mail"
-            disabled={!to}
+            disabled={!canManage || !to}
             loading={test.isPending}
           >
             {n.test}
