@@ -258,13 +258,13 @@ Reglas extra:
 1. El sitio crea un carrito (`POST /carts`), guarda `cart_token` en cookie/localStorage.
 2. Al pagar: `POST /storefront/checkout` →
    - Recalcula totales en servidor (`@sellbase/core/pricing`), nunca confía en el cliente.
-   - Valida stock → crea `inventory_reservations` (TTL 15 min) y `booking_holds` (TTL 10 min).
+   - Valida stock → crea `inventory_reservations` (objetivo 15 min) y holds de citas (35 min, ADR 0008). En Stripe los holds siguen activos hasta confirmar que la sesión ya no acepta pagos (ADR 0014).
    - Crea `checkout_session` con el proveedor y devuelve URL/`client_secret`.
 3. El proveedor manda webhook → `sellbase-webhooks`:
    - Verifica firma + idempotencia.
    - En **una transacción**: crea `order` + `order_items` (snapshot) + `payment`, confirma reservas (descuenta `on_hand`), convierte holds en `bookings`, registra `discount_redemptions`, marca carrito `converted`, inserta eventos.
 4. Los eventos disparan entrega + notificaciones (§9, §10).
-5. `pg_cron` libera reservas/holds vencidos y marca carritos `abandoned`.
+5. `pg_cron` solicita la expiración de sesiones Stripe vencidas mediante jobs; libera reservas/holds solo tras confirmación del proveedor o un webhook terminal verificado. Una sesión completada (incluso con pago pendiente) conserva su hold hasta el resultado del pago. Los otros adaptadores conservan su TTL local. Marca carritos `abandoned`.
 
 **Pagos diferidos** (OXXO, SPEI): el pedido se crea como `pending_payment` al generar la referencia; las reservas se extienden hasta el vencimiento de la referencia; al confirmarse el pago pasa a `open` + `paid`.
 

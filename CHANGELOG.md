@@ -5,6 +5,13 @@
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
+- **Limited inventory:** Stripe checkout deadlines now trigger provider-confirmed cancellation. SQL cron, API jobs and booking cleanup retain stock until expiry or a terminal failure is verified; completed/pending payments and ambiguous provider errors keep their holds. Duplicate/delayed webhooks do not release consumed stock.
+
+### What your agent should review
+
+- Apply migration **0010** before deploying the matching API, webhook and jobs functions; verify the jobs schedule and Stripe webhook delivery. Review already-expired legacy sessions before reopening checkout.
+- An uncertain create with no saved Stripe session ID can keep inventory reserved until a signed event or operator reconciliation resolves it. Read the [upgrade and recovery guide](docs/guides/checkout-reservations.md), also [in Spanish](docs/guides/reservas-checkout.md). Manual orders, deposit amounts, balances and non-Stripe expiry behavior are unchanged.
+
 ## 0.3.3 — Easier to find
 
 - **New guide:** [Add an ecommerce store to a Next.js app with Supabase](docs/guides/nextjs-supabase-ecommerce.md), also [in Spanish](docs/guides/tienda-nextjs-supabase.md).

@@ -331,7 +331,7 @@ export function registerStorefront(app: Hono, deps: Deps, options: AppOptions) {
       lines.map((l) => l.booking_slot),
       deps.now(),
     );
-    // Bookings are held longer than Stripe's minimum session (ADR 0008).
+    // Target cancellation times. Stripe holds remain until provider-confirmed expiry.
     const ttlMinutes = hasBookings ? BOOKING_TTL_MINUTES : CHECKOUT_TTL_MINUTES;
 
     const appliedIds = plan.totals.applied_discounts.map((d) => d.id);
@@ -391,7 +391,11 @@ export function registerStorefront(app: Hono, deps: Deps, options: AppOptions) {
         locale: store.default_locale,
         idempotency_key: session.id,
       });
-      await sql`update sellbase.checkout_sessions set provider_session_id = ${result.provider_session_id} where id = ${session.id}`;
+      await sql`
+        update sellbase.checkout_sessions
+           set provider_session_id = coalesce(provider_session_id, ${result.provider_session_id}),
+               provider_status = case when provider_status = 'unknown' then 'open' else provider_status end
+         where id = ${session.id}`;
       const base = {
         checkout_session_id: session.id,
         expires_at: session.expires_at.toISOString(),
@@ -400,6 +404,15 @@ export function registerStorefront(app: Hono, deps: Deps, options: AppOptions) {
         ? { mode: 'redirect' as const, url: result.url, ...base }
         : { mode: 'embedded' as const, client_secret: result.client_secret, ...base };
     } catch (error) {
+      if (payments.id === 'stripe') {
+        // A timeout can happen after Stripe creates a payable session. Keep its hold;
+        // the signed webhook can recover an ID that was never saved locally.
+        await sql`
+          update sellbase.checkout_sessions
+             set provider_last_error = 'Checkout creation outcome is unconfirmed. Await a Stripe webhook or reconcile the provider session before releasing stock.'
+           where id = ${session.id} and status = 'open'`;
+      }
+      // The DB guard also protects old API versions during a rolling deployment.
       await sql`select sellbase.release_checkout_session(${session.id})`;
       throw error;
     }

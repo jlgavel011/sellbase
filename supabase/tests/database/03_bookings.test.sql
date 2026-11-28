@@ -95,6 +95,7 @@ update sellbase.bookings set expires_at = now() - interval '1 minute' where vari
 select lives_ok($$ select sellbase.hold_booking('10000000-0000-4000-8000-0000000000aa', null, pg_temp.yoga(), now() + interval '10 minutes') $$,
   'a stale hold no longer blocks');
 
+update sellbase.checkout_sessions set provider_status = 'expired' where id = (select id from t_ctx where key = 's1');
 select sellbase.release_checkout_session((select id from t_ctx where key = 's1'));
 select results_eq($$ select status from sellbase.bookings where checkout_session_id = (select id from t_ctx where key = 's1') $$,
   array['expired'], 'releasing a checkout expires its holds');
@@ -114,6 +115,7 @@ select results_eq($$ select count(*)::int from sellbase.events where type = 'boo
 -- ── Late payment: slot still free → confirmed; taken → conflict ──────────────
 insert into t_ctx select 's4', sellbase.create_checkout_session('50000000-0000-4000-8000-000000000004', 'stripe',
   jsonb_build_array(pg_temp.massage('2026-10-08T15:00:00Z'), pg_temp.massage('2026-10-08T17:00:00Z')), pg_temp.totals(), 'd@test.dev');
+update sellbase.checkout_sessions set provider_status = 'expired' where id = (select id from t_ctx where key = 's4');
 select sellbase.release_checkout_session((select id from t_ctx where key = 's4'));
 insert into sellbase.bookings (store_id, resource_id, seat, status, starts_at, ends_at, occupied)
 values ('10000000-0000-4000-8000-0000000000aa', '40000000-0000-4000-8000-0000000000aa', 1, 'confirmed',
