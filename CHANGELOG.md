@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Resend:** connection checks accept sending-only API keys without requiring account-wide access. Sender verification and delivery still require an explicit test email; invalid and inactive keys remain rejected.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
