@@ -95,7 +95,7 @@ describe('provider-confirmed reservations', () => {
     await sql`select sellbase.release_checkout_session(${id})`;
     expect(await inventory()).toEqual({ on_hand: 1, reserved: 1 });
     const second = await checkout();
-    expect(second.status).toBe(400);
+    expect(second.status).toBe(409);
     expect(second.body.error.code).toBe('OUT_OF_STOCK');
     await runJobs(store.deps, { storeId: store.storeId });
     expect(store.payments.expired).toContain(id);
@@ -272,7 +272,9 @@ describe('provider-confirmed reservations', () => {
     expect(held.body.slots.map((entry: { starts_at: string }) => entry.starts_at)).not.toContain(
       slot,
     );
-    expect((await checkout({ service, slot, deposit: true })).status).toBe(400);
+    const competing = await checkout({ service, slot, deposit: true });
+    expect(competing.status).toBe(409);
+    expect(competing.body.error.code).toBe('SLOT_UNAVAILABLE');
     await hook(id, 'checkout.paid');
     const [order] =
       await sql`select total_amount::int, amount_paid::int, payment_status from sellbase.orders where checkout_session_id = ${id}`;
