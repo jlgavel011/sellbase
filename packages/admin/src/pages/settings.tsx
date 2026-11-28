@@ -609,7 +609,6 @@ function NotificationSettings() {
   const qc = useQueryClient();
   const toast = useToast();
   const n = t.notificationSettings;
-  const store = useStore();
   const integrations = useQuery({
     queryKey: ['sellbase-admin', 'integrations'],
     queryFn: () => sellbase.admin.integrations.list(),
@@ -637,7 +636,7 @@ function NotificationSettings() {
         error: !r.ok && r.provider !== 'log',
       }),
   });
-  const from = `${store.data?.name ?? ''} <${store.data?.contact_email ?? 'orders@example.com'}>`;
+  const from = integrations.data?.notification_sender;
 
   return (
     <>
@@ -691,7 +690,9 @@ function NotificationSettings() {
               <ErrorAlert error={connect.error} />
             </form>
           )}
-          <p className="sb:text-xs sb:text-[var(--sba-text-subdued)]">{n.senderHint(from)}</p>
+          <p className="sb:text-xs sb:text-[var(--sba-text-subdued)]">
+            {from ? n.senderHint(from) : n.senderUnknown}
+          </p>
         </div>
       </Card>
       <Card title={n.test}>

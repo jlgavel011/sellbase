@@ -469,6 +469,7 @@ export const esV2 = {
     sender: 'Remitente',
     senderHint: (from: string) =>
       `Se envía como “${from}”. Cámbialo con la variable SELLBASE_EMAIL_FROM.`,
+    senderUnknown: 'El remitente se configura en el servidor; este servidor no lo informa.',
     automatic: 'Correos automáticos',
     automaticHint: 'Se envían solos con tu logo y color.',
     templates: {
@@ -962,6 +963,7 @@ export const enV2: TextsV2 = {
     testLogged: 'Resend is not connected: the test email was only written to the server log.',
     sender: 'Sender',
     senderHint: (from: string) => `Sent as “${from}”. Change it with SELLBASE_EMAIL_FROM.`,
+    senderUnknown: 'The sender is configured on the server; this server does not report it.',
     automatic: 'Automatic emails',
     automaticHint: 'Sent automatically with your logo and color.',
     templates: {

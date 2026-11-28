@@ -1752,9 +1752,18 @@ export const routes = {
     method: 'GET',
     path: '/integrations',
     summary: 'List integrations and their status',
+    description:
+      'Includes notification_sender, the server-resolved default email From header. Null or absent means the runtime does not report it; provider secrets are never included.',
     tag: 'integrations',
     auth: staff('integrations:write'),
-    response: z.object({ data: z.array(integrationView) }),
+    response: z.object({
+      data: z.array(integrationView),
+      notification_sender: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Resolved default email From header; null or absent when unknown.'),
+    }),
   },
   integrationConnect: {
     id: 'integrationConnect',
