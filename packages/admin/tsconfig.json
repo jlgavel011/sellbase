@@ -6,5 +6,5 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["src", "standalone"]
+  "include": ["src", "standalone", "test", "vitest.config.ts"]
 }

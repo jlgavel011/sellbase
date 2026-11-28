@@ -79,7 +79,7 @@ export async function loadAdminProduct(sql: Db, storeId: string, id: string) {
             having count(*) > 0) as inventory,
            (select jsonb_build_object('weight_g', ps.weight_g, 'length_cm', ps.length_cm::float8,
                                       'width_cm', ps.width_cm::float8, 'height_cm', ps.height_cm::float8,
-                                      'requires_shipping', ps.requires_shipping)
+                                      'requires_shipping', ps.requires_shipping, 'hs_code', ps.hs_code)
               from sellbase.physical_specs ps where ps.variant_id = v.id) as physical,
            coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'file_name', a.file_name, 'size_bytes', a.size_bytes))
                        from sellbase.digital_assets a where a.variant_id = v.id), '[]') as digital_assets,
@@ -211,10 +211,12 @@ export async function upsertProduct(
           insert into sellbase.physical_specs (variant_id, store_id, weight_g, length_cm, width_cm, height_cm,
                                                requires_shipping, hs_code)
           values (${variantId}, ${storeId}, ${v.physical.weight_g}, ${v.physical.length_cm}, ${v.physical.width_cm},
-                  ${v.physical.height_cm}, ${v.physical.requires_shipping}, ${v.physical.hs_code})
+                  ${v.physical.height_cm}, ${v.physical.requires_shipping}, ${v.physical.hs_code ?? null})
           on conflict (variant_id) do update set weight_g = excluded.weight_g, length_cm = excluded.length_cm,
             width_cm = excluded.width_cm, height_cm = excluded.height_cm,
-            requires_shipping = excluded.requires_shipping, hs_code = excluded.hs_code`;
+            requires_shipping = excluded.requires_shipping,
+            hs_code = case when ${v.physical.hs_code !== undefined} then excluded.hs_code
+                           else physical_specs.hs_code end`;
       }
       if (v.service) {
         await tx`
