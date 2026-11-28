@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Notification connection status:** Notifications distinguishes loading, failed reads, and a confirmed disconnected provider. Failed reads have a retry action; background refreshes retain the last known status. Provider changes and test-email submissions wait for a usable status response.
+
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
