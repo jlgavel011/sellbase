@@ -106,6 +106,8 @@ insert into t_ctx select 's2', sellbase.create_checkout_session(
   '70000000-0000-4000-8000-000000000002', 'stripe', pg_temp.lines(3), pg_temp.totals(3), 'late@test.dev',
   null, null, '{}', interval '-1 minute');
 select results_eq('select * from pg_temp.stock()', $$ values (3, 3) $$, 'second checkout reserves the last 3');
+update sellbase.checkout_sessions set provider_status = 'expired'
+ where id = (select id from t_ctx where key = 's2');
 select sellbase.release_expired_checkouts();
 select results_eq($$ select status from sellbase.checkout_sessions where id = (select id from t_ctx where key = 's2') $$,
   array['expired'], 'the expired session is released');

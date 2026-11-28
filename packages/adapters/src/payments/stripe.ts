@@ -7,6 +7,7 @@ import {
   type PaymentsAdapter,
   type ProviderEvent,
 } from '@sellbase/core';
+import { z } from 'zod';
 
 /**
  * Stripe payments over the REST API with fetch (no SDK), so the same code runs in Deno
@@ -26,6 +27,8 @@ export const STRIPE_WEBHOOK_EVENTS = [
 ];
 /** Stripe Checkout sessions must live at least 30 minutes. */
 const MIN_SESSION_MS = 31 * 60_000;
+/** Bound the entire retrieve/expire/retrieve operation, including response bodies. */
+const CHECKOUT_EXPIRY_TIMEOUT_MS = 5_000;
 /** Reject webhook timestamps older than this (replay protection). */
 const WEBHOOK_TOLERANCE_S = 300;
 
@@ -147,6 +150,13 @@ interface CheckoutSessionObject {
   payment_method_types?: string[];
 }
 
+const checkoutStateSchema = z.object({
+  id: z.string(),
+  status: z.enum(['open', 'complete', 'expired']),
+  payment_status: z.enum(['paid', 'unpaid', 'no_payment_required']),
+  metadata: z.record(z.string(), z.string()),
+});
+
 const isTestKey = (key: string) => /^(sk|rk)_test_/.test(key);
 
 export function stripePayments(options: {
@@ -162,9 +172,11 @@ export function stripePayments(options: {
     path: string,
     body?: URLSearchParams,
     idempotencyKey?: string,
+    signal?: AbortSignal,
   ): Promise<T> {
     const res = await doFetch(`${API}${path}`, {
       method,
+      ...(signal ? { signal } : {}),
       headers: {
         authorization: `Bearer ${options.secretKey}`,
         'stripe-version': STRIPE_API_VERSION,
@@ -259,6 +271,56 @@ export function stripePayments(options: {
       return { mode: 'redirect', provider_session_id: session.id, url: session.url };
     },
 
+    async expireCheckout(input) {
+      const path = `/checkout/sessions/${encodeURIComponent(input.provider_session_id)}`;
+      const controller = new AbortController();
+      const cancel = () => controller.abort(input.signal?.reason);
+      if (input.signal?.aborted) cancel();
+      else input.signal?.addEventListener('abort', cancel, { once: true });
+      const timeout = setTimeout(() => controller.abort(), CHECKOUT_EXPIRY_TIMEOUT_MS);
+      const stateOf = (value: unknown) => {
+        const session = checkoutStateSchema.parse(value);
+        if (
+          session.id !== input.provider_session_id ||
+          session.metadata.sellbase_checkout_session_id !== input.checkout_session_id ||
+          session.metadata.sellbase_store_id !== input.store_id
+        ) {
+          throw new Error('Stripe Checkout Session does not match the reserved checkout.');
+        }
+        if (session.status !== 'complete' && session.payment_status === 'paid') {
+          throw new Error('Stripe Checkout Session has an inconsistent payment state.');
+        }
+        return session.status;
+      };
+      try {
+        controller.signal.throwIfAborted();
+        const current = stateOf(
+          await call<unknown>('GET', path, undefined, undefined, controller.signal),
+        );
+        if (current !== 'open') return current;
+        try {
+          return stateOf(
+            await call<unknown>(
+              'POST',
+              `${path}/expire`,
+              undefined,
+              `expire-${input.checkout_session_id}`,
+              controller.signal,
+            ),
+          );
+        } catch {
+          // Payment may have won the race, or Stripe may have expired the session before
+          // the response was lost. An error alone is never evidence that stock is free.
+          // If our budget was exhausted, retry on the next jobs run instead.
+          controller.signal.throwIfAborted();
+          return stateOf(await call<unknown>('GET', path, undefined, undefined, controller.signal));
+        }
+      } finally {
+        clearTimeout(timeout);
+        input.signal?.removeEventListener('abort', cancel);
+      }
+    },
+
     async verifyWebhook(req, secret) {
       const payload = await req.text();
       await verifyStripeSignature(
@@ -319,6 +381,7 @@ export function stripePayments(options: {
         type: 'checkout.paid' as const,
         provider_event_id: evt.id,
         checkout_session_id: sessionId,
+        provider_session_id: obj.id,
         provider_payment_id: obj.payment_intent ?? obj.id,
         method: paymentMethodFrom(obj),
         amount: obj.amount_total,
@@ -332,6 +395,7 @@ export function stripePayments(options: {
                 type: 'checkout.pending',
                 provider_event_id: evt.id,
                 checkout_session_id: sessionId,
+                provider_session_id: obj.id,
                 method: paymentMethodFrom(obj),
               }
             : paid;
@@ -342,6 +406,7 @@ export function stripePayments(options: {
             type: 'payment.failed',
             provider_event_id: evt.id,
             checkout_session_id: sessionId,
+            provider_session_id: obj.id,
             reason: 'async payment failed',
           };
         case 'checkout.session.expired':
@@ -349,6 +414,7 @@ export function stripePayments(options: {
             type: 'checkout.expired',
             provider_event_id: evt.id,
             checkout_session_id: sessionId,
+            provider_session_id: obj.id,
           };
         default:
           return null;

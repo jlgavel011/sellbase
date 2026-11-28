@@ -4,6 +4,7 @@
 
 - **Hosted owner invitations:** `sellbase init --owner-email … --admin-url https://example.com/admin` sends the owner to the specified admin instead of localhost. The installer validates the destination before making changes and passes it through Supabase Auth's `redirect_to` query parameter. Local password-based owner setup is unchanged.
 - **Physical variants:** title, price and inventory edits in the admin preserve each variant's weight, dimensions, shipping flag and customs code. Shared shipping controls apply only the field changed; option edits and duplication retain variant specifications. The admin API now returns `hs_code`, and updates preserve omitted codes while explicit `null` clears them.
+- **Limited inventory:** Stripe checkout deadlines now trigger provider-confirmed cancellation. SQL cron, API jobs and booking cleanup retain stock until expiry or a terminal failure is verified; completed/pending payments and ambiguous provider errors keep their holds. Duplicate/delayed webhooks do not release consumed stock.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
@@ -11,6 +12,8 @@
 
 - Add `--admin-url` to hosted install commands that invite an owner. Use the exact route (`/admin/` for the static admin), add it to **Supabase Auth → URL Configuration → Redirect URLs**, and configure the production Site URL. The option does not update Supabase Auth settings or the checkout store URL. See the [deploy guide](docs/guides/deploy.md).
 - Upgrade the API and admin together with `sellbase upgrade` for physical-spec preservation. To clear a customs code, send `hs_code: null`; omission now preserves it. See [physical variants](docs/guides/physical-variants.md) for the shared controls and per-variant API updates.
+- Apply migration **0010** before deploying the matching API, webhook and jobs functions; verify the jobs schedule and Stripe webhook delivery. Review already-expired legacy sessions before reopening checkout.
+- An uncertain create with no saved Stripe session ID can keep inventory reserved until a signed event or operator reconciliation resolves it. Read the [upgrade and recovery guide](docs/guides/checkout-reservations.md), also [in Spanish](docs/guides/reservas-checkout.md). Manual orders, deposit amounts, balances and non-Stripe expiry behavior are unchanged.
 
 ## 0.3.3 — Easier to find
 

@@ -9,7 +9,7 @@ Qualify the combined owner-invitation, physical-variant preservation and checkou
 - Upstream base: `aad0c2dd4a9740a4daecf006cee16e388af9df7f`.
 - Hosted owner invitations: `862913ddd3d1a4da57a5cacdd0fa8d6ca23d48e2`.
 - Physical variant preservation: `a6a725991bba4af77fc982ebe25291005c1b10eb`.
-- Checkout reservation lifecycle: awaiting the reviewed commit before merging.
+- Checkout reservation lifecycle: `1d0a3c2cbc8db31646981c1887438c80e4f27f1e` (reviewed before integration).
 
 ## Plan
 
@@ -21,4 +21,4 @@ Qualify the combined owner-invitation, physical-variant preservation and checkou
 
 ## Qualification status
 
-The invitation and physical fixes are merged. Combined qualification will start after the reviewed checkout commit is merged. Database-backed gates require a running Supabase test environment; Docker is unavailable in this environment.
+All three fixes are merged. Combined build and static/unit qualification are pending. Database-backed gates require a running Supabase test environment; Docker is unavailable in this environment.

@@ -7,6 +7,7 @@ import {
 } from '@sellbase/emails';
 import type { TransactionSql } from 'postgres';
 import type { Deps } from './deps.js';
+import { reconcileCheckoutExpirations } from './checkout-lifecycle.js';
 import {
   bookingEmail,
   fulfillDigital,
@@ -72,6 +73,8 @@ export async function runJobs(deps: Deps, options: { limit?: number; storeId?: s
   await sendReminders(deps, summary, options.storeId);
   summary.processed += await sendCartRecoveries(deps, options.storeId);
   const hooks = await deliverWebhooks(deps, options.storeId ? { storeId: options.storeId } : {});
+  // Fulfillment and notifications must not wait behind a slow payment provider.
+  await reconcileCheckoutExpirations(deps, options);
   return { ...summary, webhooks: hooks };
 }
 
