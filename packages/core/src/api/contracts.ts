@@ -253,6 +253,7 @@ export const adminVariantView = variant.extend({
       width_cm: z.number(),
       height_cm: z.number(),
       requires_shipping: z.boolean(),
+      hs_code: z.string().max(20).nullable().optional(),
     })
     .nullable(),
   digital_assets: z.array(z.object({ id, file_name: z.string(), size_bytes: z.number().int() })),

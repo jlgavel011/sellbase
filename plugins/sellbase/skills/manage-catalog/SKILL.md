@@ -8,7 +8,7 @@ description: Create and update Sellbase products (physical and digital), images,
 - **One call per product**: `product_upsert` with the whole product. Prices in minor units (`price_amount: 34900` = $349.00). Every product needs ≥1 variant; use a single variant titled "Default" when there are no options.
 - **Publish** with `status: "active"`; drafts are invisible in the storefront.
 - **Options** (Talla, Color): `options: [{ name: "Talla", values: ["M", "L"] }]` and one variant per combination with `option_values: { "Talla": "M" }`.
-- **Physical**: `variants[].physical` (weight_g and dimensions) and `variants[].inventory.on_hand`. Stock with policy `deny` never oversells.
+- **Physical**: `variants[].physical` (weight_g, dimensions, requires_shipping and optional hs_code) and `variants[].inventory.on_hand`. Specifications belong to each variant: read them with `product_get` and preserve the other variants when updating. Omit `physical` to leave it unchanged. Within a supplied `physical`, an omitted `hs_code` preserves the existing code, a string replaces it and explicit `null` clears it. The admin preserves variant specifications during title/inventory edits; changing a shared shipping control applies only that field to all variants. Guide: `docs/guides/physical-variants.md`. Stock with policy `deny` never oversells.
 - **Digital**: create the product, then `product_file_upload` with the variant id and a local file path. Buyers get an expiring link by email.
 - **Images**: `media_add` with a URL or a local path; the first image is the one shown in listings.
 - **Updates**: send `id` (and each variant `id`) to update in place. Variants left out are archived, not deleted; orders keep their snapshots.

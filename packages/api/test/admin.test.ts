@@ -101,6 +101,7 @@ describe('product_upsert', () => {
       res.body.variants.map((v: { inventory: { on_hand: number } }) => v.inventory.on_hand),
     ).toEqual([10, 0]);
     expect(res.body.variants[0].physical).toMatchObject({ weight_g: 500, length_cm: 30 });
+    expect(res.body.variants[0].physical.hs_code).toBeNull();
 
     const detail = await s.request('GET', '/storefront/products/sudadera-arbol');
     expect(detail.body.options).toEqual([{ name: 'Talla', values: ['M', 'L'] }]);
@@ -132,6 +133,98 @@ describe('product_upsert', () => {
     ]);
     expect(res.body.variants[0]).toMatchObject({ price_amount: 54900, inventory: { on_hand: 7 } });
     expect(res.body.slug).toBe('sudadera-arbol');
+  });
+
+  it('returns distinct physical specifications and keeps them during title and inventory updates', async () => {
+    const physical = [
+      {
+        weight_g: 120,
+        length_cm: 12.5,
+        width_cm: 8,
+        height_cm: 3,
+        requires_shipping: true,
+        hs_code: '6505.00',
+      },
+      {
+        weight_g: 740,
+        length_cm: 27,
+        width_cm: 20.5,
+        height_cm: 9,
+        requires_shipping: false,
+        hs_code: '7117.90',
+      },
+    ];
+    const created = await s.request('POST', '/products', {
+      token,
+      body: {
+        type: 'physical',
+        title: 'Variant shipping specifications',
+        variants: physical.map((spec, i) => ({
+          title: `Size ${i}`,
+          price_amount: 2500,
+          physical: spec,
+        })),
+      },
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    expect(created.body.variants.map((v: { physical: unknown }) => v.physical)).toEqual(physical);
+    const fetched = await s.request('GET', `/products/${created.body.id}`, { token });
+    expect(fetched.body.variants.map((v: { physical: unknown }) => v.physical)).toEqual(physical);
+    const updated = await s.request('POST', '/products', {
+      token,
+      body: {
+        id: created.body.id,
+        type: 'physical',
+        title: 'Renamed shipping specifications',
+        variants: created.body.variants.map(
+          (v: { id: string; title: string; price_amount: number }) => ({
+            id: v.id,
+            title: v.title,
+            price_amount: v.price_amount,
+            inventory: { on_hand: 8 },
+          }),
+        ),
+      },
+    });
+    expect(updated.status, JSON.stringify(updated.body)).toBe(200);
+    expect(updated.body.variants.map((v: { physical: unknown }) => v.physical)).toEqual(physical);
+  });
+
+  it('preserves omitted customs codes, accepts replacements and clears only explicit null', async () => {
+    const dimensions = { weight_g: 100, length_cm: 10, width_cm: 8, height_cm: 3 };
+    const created = await s.request('POST', '/products', {
+      token,
+      body: {
+        type: 'physical',
+        title: 'Customs code updates',
+        variants: [{ price_amount: 1000, physical: { ...dimensions, hs_code: '6505.00' } }],
+      },
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const update = async (code: { hs_code?: string | null }) => {
+      const result = await s.request('POST', '/products', {
+        token,
+        body: {
+          id: created.body.id,
+          type: 'physical',
+          title: 'Customs code updates',
+          variants: [
+            {
+              id: created.body.variants[0].id,
+              price_amount: 1000,
+              physical: { ...dimensions, weight_g: 200, ...code },
+            },
+          ],
+        },
+      });
+      expect(result.status, JSON.stringify(result.body)).toBe(200);
+      expect(result.body.variants[0].physical.weight_g).toBe(200);
+      return result.body.variants[0].physical.hs_code;
+    };
+    expect(await update({})).toBe('6505.00');
+    expect(await update({ hs_code: '7117.90' })).toBe('7117.90');
+    expect(await update({ hs_code: null })).toBeNull();
+    expect(await update({})).toBeNull();
   });
 
   it('gives duplicate titles a unique slug', async () => {

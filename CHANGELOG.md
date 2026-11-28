@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- **Physical variants:** title, price and inventory edits in the admin preserve each variant's weight, dimensions, shipping flag and customs code. Shared shipping controls apply only the field changed; option edits and duplication retain variant specifications. The admin API now returns `hs_code`, and updates preserve omitted codes while explicit `null` clears them.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
+
+### What your agent should review
+
+- Upgrade the API and admin together with `sellbase upgrade` for physical-spec preservation. To clear a customs code, send `hs_code: null`; omission now preserves it. See [physical variants](docs/guides/physical-variants.md) for the shared controls and per-variant API updates.
 
 ## 0.3.3 — Easier to find
 

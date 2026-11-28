@@ -4,6 +4,7 @@ import {
   discountInput,
   fromZodError,
   productUpsertInput,
+  physicalSpecs,
   refundInput,
   toErrorResponse,
 } from '../src/index.js';
@@ -54,6 +55,16 @@ describe('productUpsertInput', () => {
       variants: [{ price_amount: 199.9 }],
     });
     expect(r.success).toBe(false);
+  });
+});
+
+describe('physicalSpecs', () => {
+  const dimensions = { weight_g: 120, length_cm: 10, width_cm: 8, height_cm: 3 };
+
+  it('distinguishes an omitted customs code from an explicit clear', () => {
+    expect(physicalSpecs.parse(dimensions)).not.toHaveProperty('hs_code');
+    expect(physicalSpecs.parse({ ...dimensions, hs_code: null }).hs_code).toBeNull();
+    expect(physicalSpecs.parse({ ...dimensions, hs_code: '6505.00' }).hs_code).toBe('6505.00');
   });
 });
 

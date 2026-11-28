@@ -186,6 +186,8 @@ export const esV2 = {
     shipping: 'Envío',
     physical: 'Es un producto físico que se envía',
     weight: 'Peso',
+    sharedShippingHint:
+      'Los valores iniciales vienen de la primera variante. Cambiar un campo actualiza ese campo en todas las variantes.',
     variants: 'Variantes',
     addOptions: 'Agregar opciones como talla o color',
     optionName: 'Nombre de la opción',
@@ -687,6 +689,8 @@ export const enV2: TextsV2 = {
     shipping: 'Shipping',
     physical: 'This is a physical product that ships',
     weight: 'Weight',
+    sharedShippingHint:
+      'Initial values come from the first variant. Changing a field updates that field for all variants.',
     variants: 'Variants',
     addOptions: 'Add options like size or color',
     optionName: 'Option name',
