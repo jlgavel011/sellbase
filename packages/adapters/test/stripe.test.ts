@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import Stripe from 'stripe';
 import {
   checkoutLineItems,
   stripePayments,
@@ -7,15 +8,12 @@ import {
 } from '../src/index.js';
 
 async function sign(payload: string, secret: string, t: number) {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${t}.${payload}`));
-  return `t=${t},v1=${[...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+  return Stripe.webhooks.generateTestHeaderStringAsync({
+    payload,
+    secret,
+    timestamp: t,
+    cryptoProvider: Stripe.createSubtleCryptoProvider(),
+  });
 }
 
 const baseInput = {
@@ -70,15 +68,109 @@ describe('verifyStripeSignature', () => {
   it('rejects tampering, wrong secrets and old timestamps', async () => {
     const header = await sign(payload, secret, 1000);
     await expect(verifyStripeSignature('{"id":"evt_2"}', header, secret, 1000)).rejects.toThrow(
-      'mismatch',
+      Stripe.errors.StripeSignatureVerificationError,
     );
     await expect(verifyStripeSignature(payload, header, 'whsec_other', 1000)).rejects.toThrow(
-      'mismatch',
+      Stripe.errors.StripeSignatureVerificationError,
     );
     await expect(verifyStripeSignature(payload, header, secret, 2000)).rejects.toThrow('tolerance');
     await expect(verifyStripeSignature(payload, 'garbage', secret, 1000)).rejects.toThrow(
-      'Malformed',
+      Stripe.errors.StripeSignatureVerificationError,
     );
+  });
+
+  it('accepts the five-minute boundary and rejects signatures one second older', async () => {
+    const header = await sign(payload, secret, 1000);
+    await expect(verifyStripeSignature(payload, header, secret, 1300)).resolves.toBeUndefined();
+    await expect(verifyStripeSignature(payload, header, secret, 1301)).rejects.toThrow('tolerance');
+  });
+
+  it("uses Stripe's age policy when the signing clock is ahead of the receiver", async () => {
+    const header = await sign(payload, secret, 1400);
+    await expect(verifyStripeSignature(payload, header, secret, 1000)).resolves.toBeUndefined();
+  });
+
+  it.each([true, false])(
+    'accepts either rotated secret with the valid signature first: %s',
+    async (first) => {
+      const current = await sign(payload, secret, 1000);
+      const previous = await sign(payload, 'whsec_previous', 1000);
+      const headers = first ? [current, previous] : [previous, current];
+      const header = `${headers[0]},${headers[1]?.split(',').find((part) => part.startsWith('v1='))},v0=ignored`;
+      await expect(verifyStripeSignature(payload, header, secret, 1000)).resolves.toBeUndefined();
+      await expect(
+        verifyStripeSignature(payload, header, 'whsec_previous', 1000),
+      ).resolves.toBeUndefined();
+    },
+  );
+});
+
+describe('Stripe raw webhook verification', () => {
+  const secret = 'whsec_fixture_only';
+  const now = new Date('2026-01-01T00:00:00Z');
+  const timestamp = Math.floor(now.getTime() / 1000);
+  const event = {
+    id: 'evt_raw_checkout',
+    object: 'event',
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: {
+      object: {
+        id: 'cs_raw_checkout',
+        payment_status: 'paid',
+        amount_total: 2500,
+        currency: 'usd',
+        payment_intent: 'pi_raw_checkout',
+        metadata: { sellbase_checkout_session_id: 'checkout-raw', note: 'Café ☕' },
+      },
+    },
+  };
+  const payload = JSON.stringify(event, null, 2) + '\n';
+  const adapter = stripePayments({ secretKey: 'sk_test_unused', now: () => now });
+  const request = (body: string, signature: string) =>
+    new Request('https://shop.test/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': signature },
+      body,
+    });
+
+  it('verifies exact UTF-8 bytes and maps the event without an API request', async () => {
+    const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network forbidden'));
+    try {
+      const verified = await adapter.verifyWebhook(
+        request(payload, await sign(payload, secret, timestamp)),
+        secret,
+      );
+      expect(verified).toEqual({
+        id: event.id,
+        type: event.type,
+        livemode: false,
+        data: event.data,
+      });
+      expect(adapter.mapEvent(verified)).toMatchObject({
+        type: 'checkout.paid',
+        checkout_session_id: 'checkout-raw',
+        amount: 2500,
+        currency: 'USD',
+      });
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      network.mockRestore();
+    }
+  });
+
+  it('rejects a JSON-equivalent body after its original whitespace was changed', async () => {
+    const signature = await sign(payload, secret, timestamp);
+    await expect(
+      adapter.verifyWebhook(request(JSON.stringify(event), signature), secret),
+    ).rejects.toThrow(Stripe.errors.StripeSignatureVerificationError);
+  });
+
+  it('rejects signed malformed JSON before it can be mapped', async () => {
+    const invalid = '{"id":';
+    await expect(
+      adapter.verifyWebhook(request(invalid, await sign(invalid, secret, timestamp)), secret),
+    ).rejects.toThrow(SyntaxError);
   });
 });
 
