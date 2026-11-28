@@ -38,6 +38,15 @@ export function edgeDeps(adapters: {
     return row?.secret ? (JSON.parse(row.secret) as Record<string, string>) : null;
   };
 
+  const notificationSender = async (id: string) => {
+    const [row] = await sql<{ name: string; contact_email: string | null }[]>`
+      select name, contact_email::text from sellbase.stores where id = ${id}`;
+    return (
+      Deno.env.get('SELLBASE_EMAIL_FROM') ??
+      `${row?.name ?? 'Store'} <${row?.contact_email ?? 'orders@example.com'}>`
+    );
+  };
+
   return {
     sql,
     storeId: async () => {
@@ -68,12 +77,9 @@ export function edgeDeps(adapters: {
         select settings from sellbase.stores where id = ${id}`;
       return adapters.shipping(row?.settings.shipping ?? {});
     },
+    notificationSender,
     notify: async (id) => {
-      const [row] = await sql<{ name: string; contact_email: string | null }[]>`
-        select name, contact_email::text from sellbase.stores where id = ${id}`;
-      const from =
-        Deno.env.get('SELLBASE_EMAIL_FROM') ??
-        `${row?.name ?? 'Store'} <${row?.contact_email ?? 'orders@example.com'}>`;
+      const from = await notificationSender(id);
       return adapters.notify(await secrets(id, 'resend'), from);
     },
     storage: {

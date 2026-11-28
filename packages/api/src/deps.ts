@@ -14,6 +14,8 @@ export interface Deps {
   payments: (storeId: string) => Promise<PaymentsAdapter | null>;
   shipping: (storeId: string) => Promise<ShippingAdapter>;
   notify: (storeId: string) => Promise<NotifyAdapter>;
+  /** Default email From header; optional for custom runtimes. Must not read provider secrets. */
+  notificationSender?: (storeId: string) => Promise<string | null>;
   storage: {
     signedUrl: (bucket: string, path: string, expiresInSeconds: number) => Promise<string>;
     upload: (bucket: string, path: string, bytes: Uint8Array, contentType: string) => Promise<void>;
