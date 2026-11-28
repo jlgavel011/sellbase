@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- **Admin sign-in links:** magic links return to the admin landing URL even when requested from a nested page or a URL with query/fragment state. Path and static hash routing use the same document URL for the Supabase redirect allowlist.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
+
+### What your agent should review
+
+- Allow the exact admin landing URL in Supabase Auth (for example, `https://example.com/admin/`). Magic-link sign-in no longer needs every admin subroute in the allowlist and still does not create new users.
 
 ## 0.3.3 — Easier to find
 
