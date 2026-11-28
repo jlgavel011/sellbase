@@ -7,10 +7,11 @@ import {
   type PaymentsAdapter,
   type ProviderEvent,
 } from '@sellbase/core';
+import Stripe from 'stripe';
 
 /**
- * Stripe payments over the REST API with fetch (no SDK), so the same code runs in Deno
- * Edge Functions, Node and workers. Phase 1: redirect to Stripe Checkout with cards
+ * Stripe payments over the REST API with fetch; signed webhooks use Stripe's SDK
+ * with Web Crypto in Deno Edge Functions, Node and workers. Phase 1: redirect with cards
  * (Apple Pay / Google Pay come with cards). OXXO and other deferred methods: Phase 2.
  */
 
@@ -28,6 +29,7 @@ export const STRIPE_WEBHOOK_EVENTS = [
 const MIN_SESSION_MS = 31 * 60_000;
 /** Reject webhook timestamps older than this (replay protection). */
 const WEBHOOK_TOLERANCE_S = 300;
+const webhookCrypto = Stripe.createSubtleCryptoProvider();
 
 type FormValue =
   string | number | boolean | null | undefined | FormValue[] | { [key: string]: FormValue };
@@ -50,49 +52,27 @@ interface StripeError {
   error?: { message?: string; code?: string; type?: string };
 }
 
-async function hmacHex(secret: string, payload: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
+function constructStripeEvent(payload: string, header: string, secret: string, nowSeconds: number) {
+  // The static helper requires no API client/key and makes no network requests.
+  // Stripe's receive time is in milliseconds; the public helper below uses seconds.
+  return Stripe.webhooks.constructEventAsync(
+    payload,
+    header,
+    secret,
+    WEBHOOK_TOLERANCE_S,
+    webhookCrypto,
+    nowSeconds * 1000,
   );
-  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-/** Verifies a `Stripe-Signature` header (t=…,v1=…) against the raw body. */
+/** Verifies a Stripe JSON event against its raw body, using Stripe's timestamp policy. */
 export async function verifyStripeSignature(
   payload: string,
   header: string,
   secret: string,
   nowSeconds: number,
 ) {
-  const parts = Object.fromEntries(
-    header.split(',').map((kv) => {
-      const [k, ...rest] = kv.split('=');
-      return [k?.trim() ?? '', rest.join('=')];
-    }),
-  );
-  const timestamp = Number(parts.t);
-  const signatures = header
-    .split(',')
-    .filter((kv) => kv.trim().startsWith('v1='))
-    .map((kv) => kv.trim().slice(3));
-  if (!timestamp || signatures.length === 0) throw new Error('Malformed Stripe-Signature header');
-  if (Math.abs(nowSeconds - timestamp) > WEBHOOK_TOLERANCE_S)
-    throw new Error('Webhook timestamp outside tolerance');
-  const expected = await hmacHex(secret, `${timestamp}.${payload}`);
-  if (!signatures.some((s) => timingSafeEqual(s, expected)))
-    throw new Error('Webhook signature mismatch');
+  await constructStripeEvent(payload, header, secret, nowSeconds);
 }
 
 /** Line items that add up exactly to `amount_total` (discounts and tax already applied). */
@@ -261,18 +241,12 @@ export function stripePayments(options: {
 
     async verifyWebhook(req, secret) {
       const payload = await req.text();
-      await verifyStripeSignature(
+      const event = await constructStripeEvent(
         payload,
         req.headers.get('stripe-signature') ?? '',
         secret,
         Math.floor(now().getTime() / 1000),
       );
-      const event = JSON.parse(payload) as {
-        id: string;
-        type: string;
-        data: unknown;
-        livemode?: boolean;
-      };
       return {
         id: event.id,
         type: event.type,
