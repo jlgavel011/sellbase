@@ -4,6 +4,7 @@ import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addComponents } from './add.js';
+import { resolveAdminUrl } from './admin-url.js';
 import { readManifest, trackFiles, writeManifest } from './manifest.js';
 import { seed } from './seed.js';
 import { VERSION } from './version.js';
@@ -38,6 +39,8 @@ export interface InitOptions {
   country: string;
   locale: string;
   ownerEmail?: string;
+  /** Exact frontend admin URL used by hosted owner invitations. */
+  adminUrl?: string;
   supabaseUrl?: string;
   anonKey?: string;
   serviceRoleKey?: string;
@@ -286,6 +289,8 @@ export async function init(cwd: string, options: InitOptions) {
   );
 
   const conn = await resolveSupabase(cwd, options);
+  // Fail before copying files, deploying or sending email if the destination is missing/invalid.
+  const adminUrl = resolveAdminUrl({ ...options, local: conn.local });
   log.step(`Supabase ${conn.local ? 'local stack' : 'project'} at ${conn.apiUrl}`);
 
   const migrations = await copyBackendFiles(cwd);
@@ -322,8 +327,11 @@ export async function init(cwd: string, options: InitOptions) {
     if (conn.local) {
       const email = options.ownerEmail ?? `admin@${slug}.test`;
       owner = { email, password: await createLocalOwner(conn, sql, store.id, email) };
-    } else if (options.ownerEmail) {
-      await inviteOwner(conn, sql, store.id, options.ownerEmail, 'http://localhost:3000/admin');
+    } else if (options.ownerEmail && adminUrl) {
+      log.info(
+        `Owner invitation redirects to ${adminUrl}. This exact URL must be allowed in Supabase Auth → URL Configuration → Redirect URLs.`,
+      );
+      await inviteOwner(conn, sql, store.id, options.ownerEmail, adminUrl);
     }
     return {
       storeId: store.id,
@@ -344,7 +352,7 @@ export async function init(cwd: string, options: InitOptions) {
     log.info(`Invited ${options.ownerEmail} as owner: check the inbox for the sign-in link.`);
   else
     log.info(
-      'No owner yet: run init again with --owner-email you@example.com to get an admin invitation.',
+      'No owner yet: run init again with --owner-email you@example.com --admin-url https://example.com/admin to get an admin invitation.',
     );
 
   const sellbaseUrl = apiUrlFor(conn);

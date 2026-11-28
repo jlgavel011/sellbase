@@ -10,7 +10,7 @@ const NOT_INSTALLED = {
     code: 'VALIDATION_ERROR',
     message:
       'Sellbase is not installed in this project yet (no .env.sellbase and no SELLBASE_URL / SELLBASE_API_TOKEN).',
-    hint: 'Run `npx sellbase init --yes` in the project root (local Supabase, or --supabase-url … for a hosted project), then restart the MCP server. docs_search works meanwhile.',
+    hint: 'Run `npx sellbase init --yes` in the project root (local Supabase, or --supabase-url … for a hosted project), then restart the MCP server. Hosted owner invitations also require --owner-email and --admin-url with the exact URL allowed in Supabase Auth. Use docs_search for the deploy guide; it works before installation.',
     details: {},
   },
 };

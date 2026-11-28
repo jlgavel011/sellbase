@@ -27,6 +27,10 @@ program
   .option('--country <code>', 'ISO 3166 country', 'MX')
   .option('--locale <locale>', 'store locale', 'es')
   .option('--owner-email <email>', 'invite this person as the store owner (magic link)')
+  .option(
+    '--admin-url <url>',
+    'exact admin URL for owner invitations (required with hosted --owner-email)',
+  )
   .option('--supabase-url <url>', 'hosted project URL (otherwise the local stack is used)')
   .option('--anon-key <key>', 'hosted project anon/publishable key')
   .option('--service-role-key <key>', 'hosted project service role key (used only during init)')

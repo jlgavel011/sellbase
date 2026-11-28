@@ -15,7 +15,7 @@ npx sellbase init --yes     # esquema, Edge Functions, tienda, token del agente,
 npx sellbase seed ropa      # opcional: catálogo de ejemplo (ropa, curso, consultorio, cafeteria)
 ```
 
-En local, `init` también crea al dueño de la tienda: el correo y la contraseña del admin quedan en `.env.sellbase` (`SELLBASE_ADMIN_EMAIL` y `SELLBASE_ADMIN_PASSWORD`). Entra a `/admin` con ellos. En un proyecto en la nube usa `--owner-email tu@correo.com` para recibir la invitación.
+En local, `init` también crea al dueño de la tienda: el correo y la contraseña del admin quedan en `.env.sellbase` (`SELLBASE_ADMIN_EMAIL` y `SELLBASE_ADMIN_PASSWORD`). Entra a `/admin` con ellos; no hace falta `--admin-url`. En un proyecto en la nube usa `--owner-email tu@correo.com --admin-url https://example.com/admin` para recibir la invitación. Agrega esa URL exacta a **Supabase Auth → URL Configuration → Redirect URLs** y configura el **Site URL** de producción antes de enviarla. Usa `/admin/` para el admin estático. La [guía de despliegue](deploy.md) incluye la configuración y la versión de Supabase CLI compatible.
 
 **Qué trae el admin:**
 
