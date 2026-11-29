@@ -90,9 +90,13 @@ describe('scheduled jobs edge entry point', () => {
     });
     await Promise.resolve();
     expect(responded).toBe(false);
+    const earlyCompletions = records().filter(
+      (entry) => entry.phase === 'request' && entry.state === 'complete',
+    );
     complete(summary);
     const response = await pending;
 
+    expect(earlyCompletions).toHaveLength(0);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(summary);
     expect(mocks.deps).toHaveBeenCalledExactlyOnceWith({ applicationName: 'sellbase-jobs' });
@@ -103,6 +107,9 @@ describe('scheduled jobs edge entry point', () => {
     const first = logs[0];
     expect(first).toMatchObject({ phase: 'request', state: 'start' });
     expect(logs.at(-1)).toMatchObject({ phase: 'request', state: 'complete' });
+    expect(
+      logs.filter((entry) => entry.phase === 'request' && entry.state === 'complete'),
+    ).toHaveLength(1);
     expect(logs).toContainEqual(
       expect.objectContaining({ phase: 'notification_delivery', state: 'complete' }),
     );
@@ -135,6 +142,17 @@ describe('scheduled jobs edge entry point', () => {
     ]) {
       expect(logged).not.toContain(secret);
     }
+  });
+
+  it('logs one request completion when work succeeds without reporting phases', async () => {
+    const handler = await loadHandler();
+    const response = await handler(request());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(summary);
+    expect(records().map(({ phase, state }) => ({ phase, state }))).toEqual([
+      { phase: 'request', state: 'start' },
+      { phase: 'request', state: 'complete' },
+    ]);
   });
 
   it('reports the whole request duration separately from its final phase', async () => {
