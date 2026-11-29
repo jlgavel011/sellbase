@@ -76,13 +76,13 @@ Deno.serve(async (req) => {
   try {
     const result = await runJobs(d, {
       onPhase: (next) => {
-        log('complete');
+        if (currentPhase !== 'request') log('complete');
         currentPhase = next;
         phaseStarted = performance.now();
         log('start');
       },
     });
-    log('complete');
+    if (currentPhase !== 'request') log('complete');
     currentPhase = 'request';
     phaseStarted = started;
     log('complete');
