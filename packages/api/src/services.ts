@@ -78,7 +78,13 @@ export async function loadSchedules(
     sql<{ resource_id: string; starts_at: Date; ends_at: Date }[]>`
       select resource_id, lower(occupied) as starts_at, upper(occupied) as ends_at from sellbase.bookings
        where resource_id = any(${sql.array(ids)}::uuid[])
-         and (status = 'confirmed' or (status = 'held' and expires_at > now()))
+         and (status = 'confirmed' or (status = 'held' and (
+           expires_at > now() or exists (
+             select 1 from sellbase.checkout_sessions cs
+              where cs.id = bookings.checkout_session_id and cs.provider = 'stripe' and cs.status = 'open'
+                and cs.provider_status not in ('expired', 'failed', 'not_required')
+           )
+         )))
          and ${excludeBookingId ?? null}::uuid is distinct from id
          and occupied && tstzrange(${new Date(from.getTime() - pad)}, ${new Date(to.getTime() + pad)})`,
   ]);

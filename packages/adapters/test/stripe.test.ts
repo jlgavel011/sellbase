@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   checkoutLineItems,
   stripePayments,
@@ -306,5 +306,158 @@ describe('live mode helpers', () => {
       amount: 1000,
       currency: 'MXN',
     });
+  });
+});
+
+describe('Stripe inventory expiry confirmation', () => {
+  const input = {
+    provider_session_id: 'cs_limited',
+    checkout_session_id: 'checkout-limited',
+    store_id: 'store-limited',
+  };
+  const state = (status: string, payment_status = 'unpaid') => ({
+    id: input.provider_session_id,
+    status,
+    payment_status,
+    metadata: {
+      sellbase_checkout_session_id: input.checkout_session_id,
+      sellbase_store_id: input.store_id,
+    },
+  });
+  function mock(responses: (unknown | Error)[]) {
+    const calls: { url: string; method: string; key: string | null }[] = [];
+    const adapter = stripePayments({
+      secretKey: 'sk_test_x',
+      fetch: (async (url, init) => {
+        calls.push({
+          url: String(url),
+          method: init?.method ?? 'GET',
+          key: new Headers(init?.headers).get('idempotency-key'),
+        });
+        const value = responses.shift();
+        if (value instanceof Error) throw value;
+        if (value instanceof Response) return value;
+        if (!value) throw new Error('Unexpected provider request');
+        return Response.json(value);
+      }) as typeof fetch,
+    });
+    return { adapter, calls };
+  }
+
+  it('explicitly expires an open Stripe session before authorizing release', async () => {
+    const { adapter, calls } = mock([state('open'), state('expired')]);
+    await expect(adapter.expireCheckout?.(input)).resolves.toBe('expired');
+    expect(calls).toEqual([
+      { url: 'https://api.stripe.com/v1/checkout/sessions/cs_limited', method: 'GET', key: null },
+      {
+        url: 'https://api.stripe.com/v1/checkout/sessions/cs_limited/expire',
+        method: 'POST',
+        key: 'expire-checkout-limited',
+      },
+    ]);
+  });
+
+  it.each(['paid', 'unpaid', 'no_payment_required'])(
+    'retains a completed session (%s) for its payment webhook without expiring it',
+    async (paymentStatus) => {
+      const { adapter, calls } = mock([state('complete', paymentStatus)]);
+      await expect(adapter.expireCheckout?.(input)).resolves.toBe('complete');
+      expect(calls).toHaveLength(1);
+    },
+  );
+
+  it.each(['open', 'expired'])('can expire a zero-amount checkout that is %s', async (status) => {
+    const { adapter } = mock([
+      state(status, 'no_payment_required'),
+      state('expired', 'no_payment_required'),
+    ]);
+    await expect(adapter.expireCheckout?.(input)).resolves.toBe('expired');
+  });
+
+  it('accepts a previously expired session without another expire request', async () => {
+    const { adapter, calls } = mock([state('expired')]);
+    await expect(adapter.expireCheckout?.(input)).resolves.toBe('expired');
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each(['paid', 'unpaid'])(
+    'retains the hold when completion (%s) wins the expire race',
+    async (paymentStatus) => {
+      const { adapter } = mock([
+        state('open'),
+        Response.json({ error: { message: 'Session is not open' } }, { status: 400 }),
+        state('complete', paymentStatus),
+      ]);
+      await expect(adapter.expireCheckout?.(input)).resolves.toBe('complete');
+    },
+  );
+
+  it('requires retrieval confirmation after losing the expire response', async () => {
+    const { adapter, calls } = mock([state('open'), new Error('response lost'), state('expired')]);
+    await expect(adapter.expireCheckout?.(input)).resolves.toBe('expired');
+    expect(calls.map((call) => call.method)).toEqual(['GET', 'POST', 'GET']);
+  });
+
+  it('does not authorize release when the session is still open after an error', async () => {
+    const { adapter } = mock([state('open'), new Error('timeout'), state('open')]);
+    await expect(adapter.expireCheckout?.(input)).resolves.toBe('open');
+  });
+
+  it.each(['GET', 'POST'])('bounds a stalled %s and leaves the outcome unknown', async (method) => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const adapter = stripePayments({
+        secretKey: 'sk_test_x',
+        fetch: (async (_url, init) => {
+          calls.push(init?.method ?? 'GET');
+          if (method === 'POST' && init?.method === 'GET') return Response.json(state('open'));
+          const signal = init?.signal;
+          if (!signal) throw new Error('Expiry requests must have a cancellation signal');
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        }) as typeof fetch,
+      });
+      const rejected = expect(adapter.expireCheckout?.(input)).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await rejected;
+      expect(calls).toEqual(method === 'POST' ? ['GET', 'POST'] : ['GET']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('respects an exhausted jobs budget before making any provider request', async () => {
+    const { adapter, calls } = mock([state('expired')]);
+    const budget = new AbortController();
+    budget.abort();
+    await expect(adapter.expireCheckout?.({ ...input, signal: budget.signal })).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([404, 401, 429, 500])('does not treat HTTP %s as expiry', async (status) => {
+    const { adapter, calls } = mock([
+      Response.json({ error: { message: 'Provider request failed' } }, { status }),
+    ]);
+    await expect(adapter.expireCheckout?.(input)).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('keeps an ambiguous expire result ambiguous if the follow-up lookup also fails', async () => {
+    const { adapter } = mock([state('open'), new Error('timeout'), new Error('offline')]);
+    await expect(adapter.expireCheckout?.(input)).rejects.toThrow('offline');
+  });
+
+  it.each([
+    { ...state('expired'), id: 'cs_another' },
+    { ...state('expired'), metadata: { sellbase_checkout_session_id: 'another' } },
+    { ...state('expired'), metadata: { ...state('expired').metadata, sellbase_store_id: 'other' } },
+    state('expired', 'paid'),
+    state('unknown'),
+    { id: input.provider_session_id },
+  ])('rejects mismatched or incomplete evidence %#', async (value) => {
+    const { adapter } = mock([value]);
+    await expect(adapter.expireCheckout?.(input)).rejects.toThrow();
   });
 });

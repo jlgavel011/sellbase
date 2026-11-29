@@ -4,6 +4,7 @@ import type { Deps } from './deps.js';
 import { fromDbError } from './errors.js';
 import { kickJobs } from './jobs.js';
 import { completeLiveCheck } from './stripe-live.js';
+import { recordCheckoutProviderState } from './checkout-lifecycle.js';
 
 /**
  * Payment provider webhooks (SPEC §8 step 3). Signature first, then the event id is
@@ -46,6 +47,22 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
              set config = config || ${tx.json({ last_webhook_at: deps.now().toISOString(), ...(event.livemode !== undefined ? { last_webhook_livemode: event.livemode } : {}) } as never)}
            where store_id = ${storeId} and provider = ${provider}`;
         if (!normalized) return 'ignored';
+        if ('checkout_session_id' in normalized) {
+          await recordCheckoutProviderState(tx, {
+            storeId,
+            provider,
+            checkout_session_id: normalized.checkout_session_id,
+            ...(normalized.provider_session_id
+              ? { provider_session_id: normalized.provider_session_id }
+              : {}),
+            status:
+              normalized.type === 'checkout.expired'
+                ? 'expired'
+                : normalized.type === 'payment.failed'
+                  ? 'failed'
+                  : 'complete',
+          });
+        }
         switch (normalized.type) {
           case 'checkout.paid':
             await tx`select sellbase.place_order_from_checkout(${normalized.checkout_session_id}, ${tx.json(
@@ -75,11 +92,11 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
           case 'live_check.paid':
             return 'live_check';
           case 'payment.failed':
-            // The session can no longer be paid: give the stock and time slots back now.
+            // A terminal async failure, not a retriable card decline in an open session.
             await tx`select sellbase.release_checkout_session(${normalized.checkout_session_id})`;
             return 'released';
           case 'checkout.pending':
-            return 'noted'; // deferred payments (OXXO/SPEI) keep their hold until they expire
+            return 'noted'; // keep the hold until a terminal payment event, never just a TTL
         }
       });
       // Deliver files and send the confirmation right away; pg_cron retries if this fails.

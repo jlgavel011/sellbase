@@ -207,6 +207,8 @@ export function registerTestPurchase(app: Hono, deps: Deps, options: AppOptions)
           ${shippingSelection ? sql.json(shippingSelection as never) : null}, '{}'::uuid[],
           ${booked.hasBookings ? '35 minutes' : '15 minutes'}::interval) as id`;
       sessionId = created?.id ?? '';
+      // sandboxCharge creates a direct test PaymentIntent, never a hosted Checkout.
+      await sql`update sellbase.checkout_sessions set provider_status = 'not_required' where id = ${sessionId}`;
       ok(
         'checkout',
         `Total ${formatMoney(plan.totals.total_amount, store.default_currency)}; stock reserved.`,
