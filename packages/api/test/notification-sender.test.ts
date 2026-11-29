@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
-import { routes } from '@sellbase/core';
+import { API_TOKEN_AUTH_SCHEME, BRAND, routes } from '@sellbase/core';
 import { createSellbase } from '@sellbase/sdk';
 import type { Deps } from '../src/deps.js';
 import { registerStore } from '../src/handlers/store.js';
@@ -79,8 +79,9 @@ describe('notification sender metadata', () => {
     'does not resolve metadata for unauthorized callers ($status, $token)',
     async ({ token, status }) => {
       const { app, forbidden, notificationSender } = setup(SENDER);
+      const scheme = token?.startsWith(BRAND.tokenPrefix) ? API_TOKEN_AUTH_SCHEME : 'Bearer';
       const response = await app.request('/sellbase-api/v1/integrations', {
-        headers: token ? { authorization: `Bearer ${token}` } : {},
+        headers: token ? { authorization: `${scheme} ${token}` } : {},
       });
       expect(response.status).toBe(status);
       expect(notificationSender).not.toHaveBeenCalled();

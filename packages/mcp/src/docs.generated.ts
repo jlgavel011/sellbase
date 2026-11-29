@@ -485,7 +485,7 @@ export const DOCS: DocSection[] = [
   {
     source: 'docs/reference/api.md',
     title: 'Sellbase API reference',
-    text: '# Sellbase API reference\n\nGenerated from the route contracts (`packages/core/src/api/contracts.ts`). Base URL: `<SUPABASE_URL>/functions/v1/sellbase-api/v1`. Full schemas: `GET /openapi.json`.\n\nAuth: public routes need no token; the rest need `Authorization: Bearer <staff session or sb_live_… token>` with the scope shown. Money is an integer in minor units. Errors have `code`, `message` and `hint`.',
+    text: '# Sellbase API reference\n\nGenerated from the route contracts (`packages/core/src/api/contracts.ts`). Base URL: `<SUPABASE_URL>/functions/v1/sellbase-api/v1`. Full schemas: `GET /openapi.json`.\n\nAuth: public routes need no token. Staff sessions use `Authorization: Bearer <staff JWT>`; API tokens use `Authorization: Sellbase sb_live_…` with the scope shown. The SDK chooses the scheme automatically. Existing API tokens remain valid; no rotation is needed. The API retains legacy Bearer API-token support, but hosting gateways may reject that header before it reaches the API.\n\nMoney is an integer in minor units. Errors have `code`, `message` and `hint`.',
   },
   {
     source: 'docs/reference/api.md',

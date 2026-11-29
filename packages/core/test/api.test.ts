@@ -64,6 +64,7 @@ describe('buildOpenApi', () => {
         { operationId: string; parameters: { name: string; in: string }[]; security: unknown[] }
       >
     >;
+    components: { securitySchemes: Record<string, Record<string, unknown>> };
   };
 
   it('emits OpenAPI 3.1 with every route', () => {
@@ -83,7 +84,30 @@ describe('buildOpenApi', () => {
 
   it('marks public and scoped operations', () => {
     expect(doc.paths['/storefront/checkout']?.post?.security).toEqual([]);
-    expect(doc.paths['/products']?.post?.security).toEqual([{ bearerAuth: ['catalog:write'] }]);
+    expect(doc.paths['/products']?.post?.security).toEqual([
+      { bearerAuth: ['catalog:write'] },
+      { sellbaseToken: ['catalog:write'] },
+    ]);
+    expect(doc.paths['/doctor']?.get?.security).toEqual([
+      { bearerAuth: [] },
+      { sellbaseToken: [] },
+    ]);
+  });
+
+  it('documents staff JWTs and the full API-token Authorization value separately', () => {
+    expect(doc.components.securitySchemes.bearerAuth).toMatchObject({
+      type: 'http',
+      scheme: 'bearer',
+      bearerFormat: 'JWT',
+    });
+    expect(doc.components.securitySchemes.sellbaseToken).toMatchObject({
+      type: 'apiKey',
+      in: 'header',
+      name: 'Authorization',
+    });
+    expect(doc.components.securitySchemes.sellbaseToken?.description).toContain(
+      'Sellbase sb_live_',
+    );
   });
 
   it('is serializable JSON', () => {

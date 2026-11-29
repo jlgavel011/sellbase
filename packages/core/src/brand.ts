@@ -15,3 +15,6 @@ export const BRAND = {
   /** GitHub repository (owner/name): issues, feedback from agents, docs links. */
   repo: 'jlgavel011/sellbase',
 } as const;
+
+/** Avoids Supabase's reserved `Bearer sb_...` API-key namespace without rotating tokens. */
+export const API_TOKEN_AUTH_SCHEME = 'Sellbase';
