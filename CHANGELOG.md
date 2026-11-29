@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Stripe payment receipts:** hosted Checkout passes the buyer's email to `payment_intent_data[receipt_email]`, allowing Stripe to send the successful-payment receipt in live mode. Sellbase continues to send the separate order confirmation and fulfillment notices; test-mode payments do not automatically send receipts.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
