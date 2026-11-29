@@ -233,7 +233,7 @@ export function stripePayments(options: {
             }
           : {}),
         metadata,
-        payment_intent_data: { metadata },
+        payment_intent_data: { metadata, ...(input.email ? { receipt_email: input.email } : {}) },
       });
       const session = await call<{ id: string; url: string; amount_total: number }>(
         'POST',

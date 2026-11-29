@@ -238,8 +238,16 @@ describe('stripePayments', () => {
     expect(form.get('metadata[sellbase_checkout_session_id]')).toBe('sess-1');
     expect(form.get('shipping_options[0][shipping_rate_data][fixed_amount][amount]')).toBe('9900');
     expect(form.get('payment_method_types[0]')).toBe('card');
+    expect(form.get('payment_intent_data[receipt_email]')).toBe('buyer@test.dev');
     expect(Number(form.get('expires_at'))).toBe(Date.parse('2026-01-01T00:31:00Z') / 1000);
     expect(calls[0]?.headers['idempotency-key']).toBe('sess-1');
+  });
+
+  it('omits the receipt email when a checkout has no customer email', async () => {
+    calls.length = 0;
+    await adapter.createCheckout({ ...baseInput, email: '' });
+    const form = new URLSearchParams(calls[0]?.body);
+    expect(form.has('payment_intent_data[receipt_email]')).toBe(false);
   });
 
   it('maps checkout events', () => {

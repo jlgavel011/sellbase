@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Stripe payment receipts:** hosted Checkout passes the buyer's email to `payment_intent_data[receipt_email]`, allowing Stripe to send the successful-payment receipt in live mode. Sellbase continues to send the separate order confirmation and fulfillment notices; test-mode payments do not automatically send receipts.
 - **Admin sign-in links:** magic links return to the admin landing URL even when requested from a nested page or a URL with query/fragment state. Path and static hash routing use the same document URL for the Supabase redirect allowlist.
 - **Hosted owner invitations:** `sellbase init --owner-email … --admin-url https://example.com/admin` sends the owner to the specified admin instead of localhost. The installer validates the destination before making changes and passes it through Supabase Auth's `redirect_to` query parameter. Local password-based owner setup is unchanged.
 - **Physical variants:** title, price and inventory edits in the admin preserve each variant's weight, dimensions, shipping flag and customs code. Shared shipping controls apply only the field changed; option edits and duplication retain variant specifications. The admin API now returns `hs_code`, and updates preserve omitted codes while explicit `null` clears them.
