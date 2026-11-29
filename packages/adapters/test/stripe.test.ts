@@ -33,6 +33,36 @@ const baseInput = {
   idempotency_key: 'sess-1',
 };
 
+describe('refunds', () => {
+  it.each([
+    ['succeeded', 'succeeded'],
+    ['failed', 'failed'],
+    ['canceled', 'failed'],
+    ['pending', 'pending'],
+    ['requires_action', 'pending'],
+  ])(
+    'maps Stripe %s to %s without treating pending money as returned',
+    async (status, expected) => {
+      const network = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json({ id: 're_test', status }));
+      const adapter = stripePayments({ secretKey: 'sk_test_unused', fetch: network });
+      expect(
+        await adapter.refund({
+          provider_payment_id: 'pi_test',
+          amount: 5000,
+          reason: 'Customer return',
+          idempotency_key: 'refund-attempt',
+        }),
+      ).toEqual({ provider_refund_id: 're_test', status: expected });
+      const [url, init] = network.mock.calls[0] ?? [];
+      expect(url).toBe('https://api.stripe.com/v1/refunds');
+      expect(new Headers(init?.headers).get('idempotency-key')).toBe('refund-attempt');
+      expect(new URLSearchParams(String(init?.body)).get('payment_intent')).toBe('pi_test');
+    },
+  );
+});
+
 describe('toStripeForm', () => {
   it('encodes nested objects and arrays', () => {
     const form = toStripeForm({ a: 1, b: { c: 'x', d: [{ e: true }] }, skip: undefined });

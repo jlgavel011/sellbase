@@ -411,7 +411,7 @@ export function stripePayments(options: {
         status:
           refund.status === 'succeeded'
             ? 'succeeded'
-            : refund.status === 'failed'
+            : refund.status === 'failed' || refund.status === 'canceled'
               ? 'failed'
               : 'pending',
       };

@@ -5,6 +5,7 @@ import {
   toLocale,
   type RenderedEmail,
 } from '@sellbase/emails';
+import type { NotifyAdapter } from '@sellbase/core';
 import type { TransactionSql } from 'postgres';
 import type { Deps } from './deps.js';
 import { reconcileCheckoutExpirations } from './checkout-lifecycle.js';
@@ -38,6 +39,32 @@ interface OutboxEvent {
 }
 
 /**
+ * Edge notification factories query settings and Vault through the shared pool.
+ * Resolve them before reserving a transaction connection; otherwise concurrent
+ * workers can occupy every connection and wait for their own dependency queries.
+ */
+async function notificationDeps(
+  deps: Deps,
+  storeId: string,
+  adapters: Map<string, NotifyAdapter>,
+): Promise<Deps> {
+  try {
+    const adapter = adapters.get(storeId) ?? (await deps.notify(storeId));
+    adapters.set(storeId, adapter);
+    return { ...deps, notify: async () => adapter };
+  } catch (error) {
+    // Account for a failed dependency only if the claimed event needs it. Events
+    // without email side effects can still complete when email is unavailable.
+    return {
+      ...deps,
+      notify: async () => {
+        throw error;
+      },
+    };
+  }
+}
+
+/**
  * Processes the outbox (SPEC §5.7). Each event runs in its own transaction; failures are
  * retried on the next run up to MAX_ATTEMPTS, with the error kept in `last_error`.
  * Triggered right after writes (kickJobs) and every minute by pg_cron as a safety net.
@@ -47,28 +74,39 @@ export async function runJobs(deps: Deps, options: { limit?: number; storeId?: s
   await sql`select sellbase.release_expired_checkouts()`;
 
   const summary = { processed: 0, failed: 0 };
-  const events = await sql<OutboxEvent[]>`
-    select id, type, store_id, entity, entity_id, payload, created_at from sellbase.events
+  const events = await sql<{ id: string; store_id: string }[]>`
+    select id, store_id from sellbase.events
      where processed_at is null and attempts < ${MAX_ATTEMPTS}
        ${options.storeId ? sql`and store_id = ${options.storeId}` : sql``}
      order by created_at limit ${options.limit ?? 50}`;
 
+  const notifications = new Map<string, NotifyAdapter>();
   for (const event of events) {
-    try {
-      await sql.begin(async (tx) => {
-        const [locked] = await tx`
-          select id from sellbase.events where id = ${event.id} and processed_at is null for update skip locked`;
-        if (!locked) return;
-        await handle(deps, tx, event);
-        await enqueueWebhooks(tx, event);
-        await tx`update sellbase.events set processed_at = now(), attempts = attempts + 1, last_error = null where id = ${event.id}`;
-      });
-      summary.processed += 1;
-    } catch (error) {
-      summary.failed += 1;
-      const message = error instanceof Error ? error.message : String(error);
-      await sql`update sellbase.events set attempts = attempts + 1, last_error = ${message} where id = ${event.id}`;
-    }
+    const prepared = await notificationDeps(deps, event.store_id, notifications);
+    const outcome = await sql.begin(async (tx) => {
+      const [locked] = await tx<OutboxEvent[]>`
+        select id, type, store_id, entity, entity_id, payload, created_at from sellbase.events
+         where id = ${event.id} and store_id = ${event.store_id}
+           and processed_at is null and attempts < ${MAX_ATTEMPTS}
+         for update skip locked`;
+      if (!locked) return 'skipped';
+      try {
+        // Roll back partial fulfillment/notification writes on failure, while keeping
+        // the claim locked until the retry counter and error have been committed.
+        await tx.savepoint(async (attempt) => {
+          await handle(prepared, attempt, locked);
+          await enqueueWebhooks(attempt, locked);
+          await attempt`update sellbase.events set processed_at = now(), attempts = attempts + 1, last_error = null where id = ${locked.id}`;
+        });
+        return 'processed';
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await tx`update sellbase.events set attempts = attempts + 1, last_error = ${message} where id = ${locked.id}`;
+        return 'failed';
+      }
+    });
+    if (outcome === 'processed') summary.processed += 1;
+    if (outcome === 'failed') summary.failed += 1;
   }
   await sendReminders(deps, summary, options.storeId);
   summary.processed += await sendCartRecoveries(deps, options.storeId);
@@ -111,6 +149,7 @@ async function sendReminders(
     for (const booking of due) {
       if (!booking.send || !booking.email) continue;
       try {
+        const notify = await deps.notify(booking.store_id);
         await sql.begin(async (tx) => {
           const [b] = await loadBookingsForEmail(tx, { bookingId: booking.id });
           if (!b || !booking.email) return;
@@ -131,7 +170,6 @@ async function sendReminders(
             locale,
             booking: view,
           });
-          const notify = await deps.notify(booking.store_id);
           const template = `booking_reminder_${hours}h`;
           const sent = await notify.send({
             to: booking.email,
@@ -340,7 +378,8 @@ async function deliver(
   const [notification] = await tx<{ id: string }[]>`
     insert into sellbase.notifications (store_id, event_id, channel, "to", template)
     values (${event.store_id}, ${event.id}, 'email', ${to}, ${template}) returning id`;
-  // Keyed by event: a retried job never sends twice, a new request (resend) always sends.
+  // Reuse the event key across retries. Provider deduplication is time-bounded;
+  // rolling back this transaction cannot undo an accepted external send.
   const sent = await notify.send({
     to,
     ...email,

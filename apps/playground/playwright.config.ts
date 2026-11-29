@@ -21,7 +21,8 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      command: 'pnpm build && pnpm start',
+      // Bind the test server explicitly; no LAN access or interface discovery is needed.
+      command: 'pnpm build && pnpm start --hostname 127.0.0.1',
       url: 'http://localhost:3100',
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
