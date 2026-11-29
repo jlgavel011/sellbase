@@ -1,4 +1,5 @@
 import {
+  API_TOKEN_AUTH_SCHEME,
   BRAND,
   sellbaseError,
   type ApiScope,
@@ -43,11 +44,22 @@ export async function resolveActor(
   deps: Deps,
   authorization: string | undefined,
 ): Promise<Actor | null> {
-  const match = /^Bearer\s+(.+)$/i.exec(authorization ?? '');
-  const credential = match?.[1]?.trim();
-  if (!credential) return null;
+  const match = /^(\S+)\s+(.+)$/.exec(authorization ?? '');
+  const scheme = match?.[1]?.toLowerCase();
+  const credential = match?.[2]?.trim();
+  const tokenScheme = API_TOKEN_AUTH_SCHEME.toLowerCase();
+  if (!credential || (scheme !== 'bearer' && scheme !== tokenScheme)) return null;
+  if (scheme === tokenScheme && !credential.startsWith(BRAND.tokenPrefix)) {
+    throw sellbaseError(
+      'UNAUTHORIZED',
+      'The Sellbase authorization scheme requires an API token.',
+      `Use "${API_TOKEN_AUTH_SCHEME} ${BRAND.tokenPrefix}…" for API tokens or "Bearer <staff session JWT>" for sessions.`,
+    );
+  }
   const storeId = await deps.storeId();
 
+  // Keep legacy Bearer tokens working for direct/local callers. Hosted gateways
+  // reserve Bearer sb_... for their own API keys, so clients use the dedicated scheme.
   if (credential.startsWith(BRAND.tokenPrefix)) {
     const [row] = await deps.sql<{ id: string; scopes: ApiScope[] }[]>`
       update sellbase.api_tokens set last_used_at = now()
@@ -94,7 +106,7 @@ export function authorize(actor: Actor | null, auth: RouteAuth): Actor | null {
     throw sellbaseError(
       'UNAUTHORIZED',
       'This endpoint needs authentication.',
-      `Send "Authorization: Bearer <token>" with a staff session or an API token (${BRAND.tokenPrefix}…).`,
+      `Send "Authorization: ${API_TOKEN_AUTH_SCHEME} ${BRAND.tokenPrefix}…" for an API token or "Authorization: Bearer <staff session JWT>" for a staff session.`,
     );
   }
   const { scope } = auth;

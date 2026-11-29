@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BRAND } from '../brand.js';
+import { API_TOKEN_AUTH_SCHEME, BRAND } from '../brand.js';
 import { ERROR_CODES } from '../errors.js';
 import { routeList, type RouteDef } from './contracts.js';
 
@@ -77,7 +77,10 @@ function operation(route: RouteDef): JsonSchema {
     summary: route.summary,
     ...(route.description ? { description: route.description } : {}),
     tags: [route.tag],
-    security: route.auth.kind === 'public' ? [] : [{ bearerAuth: scope ? [scope] : [] }],
+    security:
+      route.auth.kind === 'public'
+        ? []
+        : [{ bearerAuth: scope ? [scope] : [] }, { sellbaseToken: scope ? [scope] : [] }],
     parameters: parameters(route),
     ...(route.body
       ? {
@@ -120,7 +123,14 @@ export function buildOpenApi(version: string): JsonSchema {
         bearerAuth: {
           type: 'http',
           scheme: 'bearer',
-          description: `A staff session JWT or an API token (${BRAND.tokenPrefix}…).`,
+          bearerFormat: 'JWT',
+          description: 'A Supabase Auth staff session JWT.',
+        },
+        sellbaseToken: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'Authorization',
+          description: `Enter the complete value "${API_TOKEN_AUTH_SCHEME} ${BRAND.tokenPrefix}…" for a Sellbase API token. The token value is unchanged; the scheme avoids hosted gateways treating it as a Supabase API key.`,
         },
       },
     },

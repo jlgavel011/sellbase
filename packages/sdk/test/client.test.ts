@@ -23,6 +23,7 @@ describe('createSellbase', () => {
       'https://p.supabase.co/functions/v1/sellbase-api/v1/storefront/products?q=play+era&limit=5',
     );
     expect((r.calls[0]?.init.headers as Record<string, string>).apikey).toBe('anon');
+    expect(r.calls[0]?.init.headers).not.toHaveProperty('authorization');
   });
 
   it('encodes path params and sends an idempotency key on mutations', async () => {
@@ -36,7 +37,7 @@ describe('createSellbase', () => {
     expect((init.headers as Record<string, string>)['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it('sends the admin token', async () => {
+  it('sends an async API token with its dedicated authorization scheme', async () => {
     const r = recorder({ status: 200, body: {} });
     const sb = createSellbase({
       url: 'https://x.test/sellbase-api',
@@ -45,8 +46,67 @@ describe('createSellbase', () => {
     });
     await sb.admin.doctor();
     expect((r.calls[0]?.init.headers as Record<string, string>).authorization).toBe(
-      'Bearer sb_live_abc',
+      'Sellbase sb_live_abc',
     );
+  });
+
+  it('sends a string API token through a gateway that reserves sb_ bearer values', async () => {
+    const r = recorder({ status: 200, body: { ok: true, checks: [] } });
+    const fetch = (async (input, init) => {
+      const authorization = new Headers(init?.headers).get('authorization');
+      if (authorization?.startsWith('Bearer sb_')) {
+        return new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 401 });
+      }
+      return r.fetch(input, init);
+    }) as typeof globalThis.fetch;
+    const sb = createSellbase({
+      url: 'https://p.supabase.co/functions/v1/sellbase-api',
+      token: 'sb_live_existing_token',
+      anonKey: 'publishable-project-key',
+      fetch,
+    });
+    await expect(sb.admin.doctor()).resolves.toMatchObject({ ok: true });
+    expect(r.calls[0]?.init.headers).toMatchObject({
+      authorization: 'Sellbase sb_live_existing_token',
+      apikey: 'publishable-project-key',
+    });
+  });
+
+  it('keeps staff session JWTs on Bearer alongside the project API key', async () => {
+    const r = recorder({ status: 200, body: {} });
+    const sb = createSellbase({
+      url: 'https://x.test/sellbase-api',
+      token: 'eyJhbGciOiJIUzI1NiJ9.staff.signature',
+      anonKey: 'publishable-project-key',
+      fetch: r.fetch,
+    });
+    await sb.admin.doctor();
+    expect(r.calls[0]?.init.headers).toMatchObject({
+      authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.staff.signature',
+      apikey: 'publishable-project-key',
+    });
+  });
+
+  it('resolves the credential and scheme again for each request', async () => {
+    const r = recorder({ status: 200, body: {} });
+    let token: string | null = 'staff-session-jwt';
+    const sb = createSellbase({
+      url: 'https://x.test/sellbase-api',
+      token: async () => token,
+      fetch: r.fetch,
+    });
+    await sb.admin.doctor();
+    token = 'sb_live_rotated_token';
+    await sb.admin.doctor();
+    token = null;
+    await sb.products.list();
+    expect(new Headers(r.calls[0]?.init.headers).get('authorization')).toBe(
+      'Bearer staff-session-jwt',
+    );
+    expect(new Headers(r.calls[1]?.init.headers).get('authorization')).toBe(
+      'Sellbase sb_live_rotated_token',
+    );
+    expect(new Headers(r.calls[2]?.init.headers).has('authorization')).toBe(false);
   });
 
   it('turns API errors into SellbaseErrors with the hint', async () => {

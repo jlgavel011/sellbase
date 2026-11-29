@@ -1,5 +1,7 @@
 import { logNotify, manualShipping } from '@sellbase/adapters';
 import {
+  API_TOKEN_AUTH_SCHEME,
+  BRAND,
   DEFAULT_AGENT_SCOPES,
   type ApiScope,
   type CheckoutProviderStatus,
@@ -207,7 +209,10 @@ export async function createTestStore(
     request: async (method, path, init = {}) => {
       const headers: Record<string, string> = { ...(init.headers ?? {}) };
       if (init.body !== undefined) headers['content-type'] = 'application/json';
-      if (init.token) headers.authorization = `Bearer ${init.token}`;
+      if (init.token) {
+        const scheme = init.token.startsWith(BRAND.tokenPrefix) ? API_TOKEN_AUTH_SCHEME : 'Bearer';
+        headers.authorization = `${scheme} ${init.token}`;
+      }
       const res = await api.request(`/sellbase-api/v1${path}`, {
         method,
         headers,

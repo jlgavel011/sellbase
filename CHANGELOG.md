@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Hosted API tokens:** the SDK sends existing `sb_live_…` tokens as `Authorization: Sellbase …`, avoiding Supabase gateways' reserved `Bearer sb_…` API-key handling. Staff session JWTs continue to use `Bearer`. Existing token values, hashes, scopes, expiry, and revocation remain valid.
+
 - **Stripe reconnects:** reconnecting refuses unresolved live checks before changing credentials or clearing their evidence. Accepted credential replacement resets completed verification inside the same transaction, so later provider testing cannot erase a newer check. The `live_check` config field is reserved for the server.
 
 - **Durable email delivery:** order, fulfillment, booking-change and reminder messages are persisted in a private notification outbox with stable provider idempotency keys. Provider sends run outside business transactions, stale worker leases are recoverable, and retry exhaustion remains visible in Notifications. Automatic abandoned-cart recovery and manually requested recovery emails remain on their existing path for a separate follow-up.
@@ -18,6 +20,8 @@
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
 ### What your agent should review
+
+- Upgrade the API before updating SDK/CLI/MCP clients, then restart agents. Direct HTTP callers must use `Authorization: Sellbase <existing sb_live_… token>`; use `Bearer` for staff JWTs. No token rotation or database migration is needed. Legacy Bearer API tokens remain accepted by direct/local API deployments, but may be rejected by a hosted gateway. Keep `verify_jwt = false` for the Sellbase API's own authentication. See [API-token authorization](docs/decisions/0019-api-token-authorization.md).
 
 - Reconcile an unresolved Stripe live check against its original account before reconnecting, repairing its webhook secret, or switching modes. `integration_connect` now returns HTTP 409 with the check ID until that evidence is resolved; do not clear the claim or mark an unpaid checkout refunded to bypass it. Credential-generation fencing remains separate: serialize reconnects and live-check starts. See [live-check recovery](docs/plans/stripe-live-check-outcome-safety.md).
 

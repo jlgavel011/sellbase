@@ -220,7 +220,7 @@ Reglas extra:
 ## 7. API pública (`sellbase-api`, Edge Function con Hono)
 
 - Base: `https://<project>.supabase.co/functions/v1/sellbase-api/v1`
-- Auth: `Authorization: Bearer <api_token>` (admin/agente) · endpoints de storefront son públicos con `cart_token`.
+- Auth: `Authorization: Sellbase <api_token>` para tokens `sb_live_…` de admin/agente; `Authorization: Bearer <staff_session_jwt>` para sesiones de Supabase Auth. El API mantiene compatibilidad con tokens de API bajo `Bearer` para acceso directo/local, pero los gateways alojados pueden reservar el prefijo `sb_`. No cambian los tokens ni sus hashes/scopes. Los endpoints de storefront son públicos con `cart_token`.
 - Formato: JSON, `snake_case`, paginación por cursor (`?limit=&cursor=`), `Idempotency-Key` en POST/PATCH.
 - Errores: `{ "error": { "code": "OUT_OF_STOCK", "message": "…", "hint": "…", "details": {} } }`.
 - Se genera **OpenAPI 3.1** desde los esquemas Zod; el SDK y las herramientas MCP se derivan del mismo contrato.
