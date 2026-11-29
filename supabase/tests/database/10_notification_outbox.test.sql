@@ -74,7 +74,7 @@ select sellbase.configure_jobs('https://jobs.test/notifications', 'test-notifica
 select is(pg_temp.notification_invoke_count(), 1::bigint, 'a due notification wakes jobs after its business event committed');
 select results_eq(
   $$ select url, headers ->> 'Authorization', timeout_milliseconds from pg_temp.notification_jobs_requests $$,
-  $$ values ('https://jobs.test/notifications'::text, 'Bearer test-notification-key'::text, 30000::integer) $$,
+  $$ values ('https://jobs.test/notifications'::text, 'Bearer test-notification-key'::text, 120000::integer) $$,
   'notification wake-ups retain the configured URL, authorization and timeout'
 );
 
