@@ -30,6 +30,7 @@ $$;
 
 -- The scheduler is global. Hide any pre-existing work only inside this transaction.
 update sellbase.events set processed_at = now() where processed_at is null;
+update sellbase.notification_outbox set locked_at = now(), next_attempt_at = now() + interval '1 day';
 update sellbase.webhook_deliveries set status = 'failed' where status = 'pending';
 update sellbase.checkout_sessions set provider_status = 'complete'
  where provider = 'stripe' and status = 'open';

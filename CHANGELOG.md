@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Durable email delivery:** order, fulfillment, booking-change and reminder messages are persisted in a private notification outbox with stable provider idempotency keys. Provider sends run outside business transactions, stale worker leases are recoverable, and retry exhaustion remains visible in Notifications. Automatic abandoned-cart recovery and manually requested recovery emails remain on their existing path for a separate follow-up.
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
@@ -10,6 +11,7 @@
 ### What your agent should review
 
 - Apply migration **0010** before deploying the matching API, webhook and jobs functions; verify the jobs schedule and Stripe webhook delivery. Review already-expired legacy sessions before reopening checkout.
+- Apply migration **0012** before deploying the matching API and jobs functions. The doctor now expects schema `0012`; the private notification payload table has no authenticated/anonymous access. Deploy the migration and functions together so new queued messages are not written against an older worker.
 - An uncertain create with no saved Stripe session ID can keep inventory reserved until a signed event or operator reconciliation resolves it. Read the [upgrade and recovery guide](docs/guides/checkout-reservations.md), also [in Spanish](docs/guides/reservas-checkout.md). Manual orders, deposit amounts, balances and non-Stripe expiry behavior are unchanged.
 
 ## 0.3.3 — Easier to find
