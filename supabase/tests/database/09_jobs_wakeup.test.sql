@@ -46,7 +46,7 @@ select sellbase.configure_jobs('https://jobs.test/run', 'test-jobs-key');
 select is(pg_temp.invoke_count(), 1::bigint, 'a due webhook retry wakes jobs without a pending source event');
 select results_eq(
   $$ select url, headers ->> 'Authorization', timeout_milliseconds from pg_temp.jobs_requests $$,
-  $$ values ('https://jobs.test/run'::text, 'Bearer test-jobs-key'::text, 30000::integer) $$,
+  $$ values ('https://jobs.test/run'::text, 'Bearer test-jobs-key'::text, 120000::integer) $$,
   'scheduler keeps its configured URL, authorization and timeout'
 );
 
