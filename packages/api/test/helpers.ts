@@ -240,7 +240,12 @@ export async function sendWebhook(
 ) {
   const res = await store.webhooks.request('/sellbase-webhooks/stripe', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-test-signature': signature },
+    // Satisfy the Stripe route's header preflight; the fake adapter verifies x-test-signature.
+    headers: {
+      'content-type': 'application/json',
+      'stripe-signature': 'fake-provider-fixture',
+      'x-test-signature': signature,
+    },
     body: JSON.stringify({ id: event.id, type: 'test', data: event.data }),
   });
   return { status: res.status, body: (await res.json()) as any };

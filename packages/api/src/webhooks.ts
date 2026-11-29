@@ -18,6 +18,15 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
   app.post('/:provider', async (c) => {
     const provider = c.req.param('provider');
     try {
+      // An absent Stripe signature cannot authenticate; reject it before any store or secret lookup.
+      // A present header still requires the adapter's full raw-body signature verification below.
+      if (provider === 'stripe' && !c.req.raw.headers.get('stripe-signature')?.trim()) {
+        throw sellbaseError(
+          'UNAUTHORIZED',
+          'Invalid webhook signature.',
+          'Check that the webhook_secret matches the one in the provider dashboard.',
+        );
+      }
       const storeId = await deps.storeId();
       const adapter = await deps.payments(storeId);
       const secrets = await deps.secrets(storeId, provider);
