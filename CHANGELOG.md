@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Stripe reconnects:** reconnecting refuses unresolved live checks before changing credentials or clearing their evidence. Accepted credential replacement resets completed verification inside the same transaction, so later provider testing cannot erase a newer check. The `live_check` config field is reserved for the server.
+
 - **Durable email delivery:** order, fulfillment, booking-change and reminder messages are persisted in a private notification outbox with stable provider idempotency keys. Provider sends run outside business transactions, stale worker leases are recoverable, and retry exhaustion remains visible in Notifications. Automatic abandoned-cart recovery and manually requested recovery emails remain on their existing path for a separate follow-up.
 - **Stripe payment receipts:** hosted Checkout passes the buyer's email to `payment_intent_data[receipt_email]`, allowing Stripe to send the successful-payment receipt in live mode. Sellbase continues to send the separate order confirmation and fulfillment notices; test-mode payments do not automatically send receipts.
 - **Admin sign-in links:** magic links return to the admin landing URL even when requested from a nested page or a URL with query/fragment state. Path and static hash routing use the same document URL for the Supabase redirect allowlist.
@@ -16,6 +18,8 @@
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
 ### What your agent should review
+
+- Reconcile an unresolved Stripe live check against its original account before reconnecting, repairing its webhook secret, or switching modes. `integration_connect` now returns HTTP 409 with the check ID until that evidence is resolved; do not clear the claim or mark an unpaid checkout refunded to bypass it. Credential-generation fencing remains separate: serialize reconnects and live-check starts. See [live-check recovery](docs/plans/stripe-live-check-outcome-safety.md).
 
 - Allow the exact admin landing URL in Supabase Auth (for example, `https://example.com/admin/`). Magic-link sign-in no longer needs every admin subroute in the allowlist and still does not create new users.
 - Add `--admin-url` to hosted install commands that invite an owner. Use the exact route (`/admin/` for the static admin), add it to **Supabase Auth → URL Configuration → Redirect URLs**, and configure the production Site URL. The option does not update Supabase Auth settings or the checkout store URL. See the [deploy guide](docs/guides/deploy.md).

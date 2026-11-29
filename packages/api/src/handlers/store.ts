@@ -214,8 +214,42 @@ export function registerStore(app: Hono, deps: Deps, options: AppOptions) {
       await sql.begin(async (tx) => {
         await tx`
         insert into sellbase.integrations (store_id, provider, kind, status, config)
-        values (${storeId}, ${provider}, ${spec.kind}, 'disabled', ${tx.json((body.config ?? {}) as never)})
-        on conflict (store_id, provider) do update set config = sellbase.integrations.config || excluded.config`;
+        values (${storeId}, ${provider}, ${spec.kind}, 'disabled', '{}'::jsonb)
+        on conflict (store_id, provider) do nothing`;
+        if (provider === 'stripe') {
+          // Inspect the original claim before caller config or credentials can replace it.
+          // Creating an absent row first also serializes competing initial connections.
+          const [current] = await tx<{ config: StripeConfig }[]>`
+            select config from sellbase.integrations
+             where store_id = ${storeId} and provider = 'stripe' for update`;
+          const check = current?.config.live_check;
+          if (check !== undefined && check !== null && check.status !== 'refunded') {
+            throw sellbaseError(
+              'INVALID_TRANSITION',
+              'Stripe cannot be reconnected while the previous live check is unresolved.',
+              'Reconcile that check with the original Stripe account and its stored status before reconnecting. Do not repeat an unconfirmed refund or clear its claim.',
+              { live_check_id: check.id },
+            );
+          }
+          if (body.config && Object.hasOwn(body.config, 'live_check')) {
+            throw sellbaseError(
+              'VALIDATION_ERROR',
+              'The Stripe live_check configuration is managed by Sellbase.',
+              'Omit config.live_check. Reconcile an existing check before reconnecting; this endpoint cannot replace or clear its evidence.',
+            );
+          }
+          // Reset old verification with the credential change, never after provider I/O:
+          // a new check can be reserved while the provider connection test is in flight.
+          await tx`
+            update sellbase.integrations
+               set config = (config || ${tx.json((body.config ?? {}) as never)})
+                            - 'last_webhook_at' - 'last_webhook_livemode' - 'live_check' - 'webhook'
+             where store_id = ${storeId} and provider = 'stripe'`;
+        } else {
+          await tx`
+            update sellbase.integrations set config = config || ${tx.json((body.config ?? {}) as never)}
+             where store_id = ${storeId} and provider = ${provider}`;
+        }
         await tx`select sellbase.set_integration_secret(${storeId}, ${provider}, ${JSON.stringify(secret)})`;
         const { actor_type, actor_id } = actorRef(actor);
         // Never log the secret itself.
@@ -231,11 +265,6 @@ export function registerStore(app: Hono, deps: Deps, options: AppOptions) {
         const adapter = await deps.payments(storeId);
         try {
           if (adapter) {
-            // A new key starts from a clean slate: no webhook seen, no live check yet.
-            await sql`
-              update sellbase.integrations
-                 set config = config - 'last_webhook_at' - 'last_webhook_livemode' - 'live_check' - 'webhook'
-               where store_id = ${storeId} and provider = 'stripe'`;
             const account = await refreshStripeAccount(deps, storeId, adapter);
             const hook = await setupStripeWebhook(deps, storeId, adapter, secret);
             if (hook.setup === 'manual' && !body.webhook_secret)

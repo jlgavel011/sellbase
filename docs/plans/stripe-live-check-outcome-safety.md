@@ -40,12 +40,38 @@ refund, discard its claim, or mark a never-paid/expired checkout as refunded to
 unblock a new start. A never-paid checkout needs provider-confirmed terminal
 status and operator-assisted cleanup with its evidence retained.
 
-Reconnecting Stripe still clears the singleton live-check configuration. That
-credential workflow is unchanged here: retain and reconcile unresolved evidence
-before reconnecting or replacing integration config. Durable history across key
-changes, exact provider-session binding and automated reconciliation remain
-separate work. Production checkout must remain closed while launch requirements
-outside this bounded correction are unresolved.
+### Reconnect claim preservation
+
+Stripe reconnects now refuse with `INVALID_TRANSITION` (HTTP 409) while the
+stored live check is unresolved, including legacy `paid` and `refund_failed`
+states. The response includes the check ID and a reconciliation hint. The guard
+reads the original configuration under the integration row lock before merging
+caller config, replacing Vault credentials or recording a connection audit.
+The `live_check` config field is server-managed and cannot be supplied through
+`integration_connect`, even as `null` or as a claimed successful refund.
+
+A permitted reconnect (no check, or an already `refunded` check) clears the old
+verification and webhook evidence in that same transaction as credential
+replacement. Provider testing and setup remain outside the transaction. They no
+longer clear the live check afterward, so a check reserved while provider testing
+is in flight survives the connection result. If the provider test fails, the
+replacement credentials remain stored with an error status as before; old
+verification evidence is already cleared because it does not verify those keys.
+
+This also blocks same-key reconnects, webhook-secret repairs and live-to-test
+changes while unresolved. First reconcile against the original provider account
+and retain its evidence; never clear a claim or mark an unpaid checkout refunded
+just to rotate keys. This correction does not add an operator cleanup endpoint,
+refund retries, durable history, or exact provider-session binding.
+
+Credential concurrency remains a distinct limit. `startLiveCheck` resolves its
+adapter and secrets before reserving the check, and overlapping reconnects do not
+fence their later account/webhook writes by credential generation. This correction
+prevents reconnect from deleting a stored claim; it does not guarantee the account
+identity of an adapter already loaded during a concurrent credential change.
+Serialize credential operations and live-check starts until that workflow is
+separately fenced. Production checkout must remain closed while launch
+requirements outside this bounded correction are unresolved.
 
 Stripe can prune API v1 idempotency keys after 24 hours, while live webhook
 delivery retries can continue for three days. Reusing an old key is insufficient
@@ -53,18 +79,20 @@ evidence that an unresolved operation can safely be repeated.
 
 ## Verification
 
-Run against the disposable local database through migration `0012`:
+Run against the disposable local database with all published migrations applied:
 
 ```sh
-pnpm --filter @sellbase/api test:integration test/stripe-live.test.ts test/stripe-live-outcomes.test.ts test/stripe-webhooks.test.ts test/refund-outcomes.test.ts
+pnpm --filter @sellbase/api test:integration test/stripe-live.test.ts test/stripe-live-outcomes.test.ts test/stripe-reconnect.test.ts test/stripe-webhooks.test.ts test/refund-outcomes.test.ts
 pnpm --filter @sellbase/api typecheck
 ```
 
 The new regressions cover pending/failed and ambiguous refunds, lost result
 persistence, receipt-before-claim recovery, competing webhook events, money and
 payment-ID mismatch, legacy unresolved state, conditional final writes,
-competing starts and ambiguous checkout creation. They use fake providers and a
-disposable database; they do not charge a real card or establish hosted acceptance.
+competing starts and ambiguous checkout creation. Reconnect regressions cover
+unchanged Vault credentials and claims on refusal, reserved-config rejection,
+completed-check resets, in-flight checkout/refund work, and starts during provider
+testing. They use fake providers and a disposable database; they do not charge a real card or establish hosted acceptance.
 
 References: [Stripe refund statuses](https://docs.stripe.com/api/refunds/object),
 [idempotent requests](https://docs.stripe.com/api/idempotent_requests), and
