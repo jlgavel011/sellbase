@@ -46,8 +46,9 @@ async function timeline(
 }
 
 /**
- * Refunds through the provider. A pending row is written first so its id can be the
- * provider idempotency key: a retried request never refunds twice.
+ * Reserve one refund attempt before contacting the provider. An uncertain result
+ * stays pending and blocks another attempt until it is reconciled; an exception is
+ * not evidence that the provider did not move money.
  */
 export async function refundOrder(
   deps: Deps,
@@ -70,6 +71,18 @@ export async function refundOrder(
 
   const prepared = await sql.begin(async (tx) => {
     const order = await lockOrder(tx, storeId, orderId);
+    const [pending] = await tx<{ id: string }[]>`
+      select r.id from sellbase.refunds r
+        join sellbase.payments p on p.id = r.payment_id
+       where p.order_id = ${order.id} and r.status = 'pending' limit 1`;
+    if (pending) {
+      throw sellbaseError(
+        'INVALID_TRANSITION',
+        `Order #${order.number} already has a pending or unconfirmed refund.`,
+        'Reconcile that refund with the payment provider before requesting another refund.',
+        { refund_id: pending.id },
+      );
+    }
     const refundable = order.amount_paid - order.amount_refunded;
     const value = amount ?? refundable;
     if (refundable <= 0) {
@@ -117,21 +130,23 @@ export async function refundOrder(
       reason,
       idempotency_key: `refund-${prepared.refundId}`,
     });
-  } catch (error) {
-    await sql`update sellbase.refunds set status = 'failed' where id = ${prepared.refundId}`;
-    throw error;
+  } catch {
+    // The provider may have accepted the refund before its response was lost.
+    // Keep the durable pending row and do not expose provider errors or payloads.
+    throw sellbaseError(
+      'INTERNAL_ERROR',
+      'The refund outcome could not be confirmed.',
+      'Reconcile this refund with the payment provider before requesting another refund.',
+      { refund_id: prepared.refundId },
+    );
   }
 
   await sql.begin(async (tx) => {
     const order = await lockOrder(tx, storeId, orderId);
     await tx`update sellbase.refunds set status = ${result.status}, provider_refund_id = ${result.provider_refund_id} where id = ${prepared.refundId}`;
-    if (result.status === 'failed') {
-      throw sellbaseError(
-        'VALIDATION_ERROR',
-        'The payment provider rejected the refund.',
-        'Check the payment in the Stripe dashboard.',
-      );
-    }
+    // Commit the provider's pending/failed state before returning an error. Throwing
+    // here would roll it back, and pending is not money returned to the customer.
+    if (result.status !== 'succeeded') return;
     const refunded = order.amount_refunded + prepared.value;
     await tx`
       update sellbase.orders set amount_refunded = ${refunded},
@@ -147,6 +162,22 @@ export async function refundOrder(
     );
     await tx`select sellbase.emit_event(${storeId}, 'refund.created', 'order', ${order.id}, ${tx.json({ amount: prepared.value, notify } as never)})`;
   });
+  if (result.status === 'failed') {
+    throw sellbaseError(
+      'VALIDATION_ERROR',
+      'The payment provider rejected the refund.',
+      'Check the payment in the provider dashboard before trying again.',
+      { refund_id: prepared.refundId },
+    );
+  }
+  if (result.status === 'pending') {
+    throw sellbaseError(
+      'INVALID_TRANSITION',
+      'The payment provider is still processing this refund.',
+      'Reconcile this refund with the payment provider before requesting another refund.',
+      { refund_id: prepared.refundId },
+    );
+  }
   return prepared.value;
 }
 
