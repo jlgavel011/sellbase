@@ -14,27 +14,53 @@ export function resendNotify(options: {
     body?: unknown,
     idempotencyKey?: string,
   ): Promise<T> {
-    const res = await doFetch(`https://api.resend.com${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${options.apiKey}`,
-        'content-type': 'application/json',
-        ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    const json = (await res.json().catch(() => ({}))) as T & { message?: string; name?: string };
-    if (!res.ok) {
-      throw sellbaseError(
-        res.status === 401 || res.status === 403 ? 'UNAUTHORIZED' : 'VALIDATION_ERROR',
-        `Resend: ${json.message ?? `HTTP ${res.status}`}`,
-        res.status === 403
-          ? 'Verify your sending domain in resend.com/domains, or use onboarding@resend.dev while testing.'
-          : 'Check the API key and the Resend dashboard logs.',
-        { status: res.status, resend_error: json.name },
-      );
+    const controller = new AbortController();
+    // Cover both response headers and body consumption. A timeout has an ambiguous
+    // delivery outcome, so callers must retry the same message and idempotency key.
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const res = await doFetch(`https://api.resend.com${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${options.apiKey}`,
+          'content-type': 'application/json',
+          ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: controller.signal,
+      });
+      const parsed: unknown = await res.json().catch((error: unknown) => {
+        if (controller.signal.aborted) throw error;
+        return {};
+      });
+      const json = (parsed !== null && typeof parsed === 'object' ? parsed : {}) as T & {
+        message?: string;
+        name?: string;
+      };
+      if (!res.ok) {
+        throw sellbaseError(
+          res.status === 401 || res.status === 403 ? 'UNAUTHORIZED' : 'VALIDATION_ERROR',
+          `Resend: ${json.message ?? `HTTP ${res.status}`}`,
+          res.status === 403
+            ? 'Verify your sending domain in resend.com/domains, or use onboarding@resend.dev while testing.'
+            : 'Check the API key and the Resend dashboard logs.',
+          { status: res.status, resend_error: json.name },
+        );
+      }
+      return json;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw sellbaseError(
+          'INTERNAL_ERROR',
+          'Resend: request timed out after 10 seconds.',
+          'Check the Resend delivery log and retry with the same message and idempotency key.',
+          { timeout_ms: 10_000 },
+        );
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
     }
-    return json;
   }
 
   return {
@@ -63,6 +89,13 @@ export function resendNotify(options: {
         },
         message.idempotency_key,
       );
+      if (typeof sent.id !== 'string' || sent.id.trim().length === 0) {
+        throw sellbaseError(
+          'INTERNAL_ERROR',
+          'Resend did not return a message ID; delivery is unconfirmed.',
+          'Check the Resend delivery log and retry with the same message and idempotency key.',
+        );
+      }
       return { provider_message_id: sent.id };
     },
     async test() {
