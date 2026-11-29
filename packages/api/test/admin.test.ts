@@ -391,7 +391,7 @@ describe('system', () => {
     const res = await s.request('GET', '/doctor', { token });
     expect(res.status).toBe(200);
     const byId = Object.fromEntries(res.body.checks.map((c: { id: string }) => [c.id, c]));
-    expect(byId.schema).toMatchObject({ status: 'ok', message: 'Schema 0011.' });
+    expect(byId.schema).toMatchObject({ status: 'ok', message: 'Schema 0012.' });
     expect(byId.rls.status).toBe('ok');
     expect(byId.payments.status).toBe('fail');
     expect(byId.payments.hint).toContain('/integrations/stripe/connect');

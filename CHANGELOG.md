@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Durable email delivery:** order, fulfillment, booking-change and reminder messages are persisted in a private notification outbox with stable provider idempotency keys. Provider sends run outside business transactions, stale worker leases are recoverable, and retry exhaustion remains visible in Notifications. Automatic abandoned-cart recovery and manually requested recovery emails remain on their existing path for a separate follow-up.
 - **Stripe payment receipts:** hosted Checkout passes the buyer's email to `payment_intent_data[receipt_email]`, allowing Stripe to send the successful-payment receipt in live mode. Sellbase continues to send the separate order confirmation and fulfillment notices; test-mode payments do not automatically send receipts.
 - **Admin sign-in links:** magic links return to the admin landing URL even when requested from a nested page or a URL with query/fragment state. Path and static hash routing use the same document URL for the Supabase redirect allowlist.
 - **Hosted owner invitations:** `sellbase init --owner-email … --admin-url https://example.com/admin` sends the owner to the specified admin instead of localhost. The installer validates the destination before making changes and passes it through Supabase Auth's `redirect_to` query parameter. Local password-based owner setup is unchanged.
@@ -20,6 +21,7 @@
 - Add `--admin-url` to hosted install commands that invite an owner. Use the exact route (`/admin/` for the static admin), add it to **Supabase Auth → URL Configuration → Redirect URLs**, and configure the production Site URL. The option does not update Supabase Auth settings or the checkout store URL. See the [deploy guide](docs/guides/deploy.md).
 - Upgrade the API and admin together with `sellbase upgrade` for physical-spec preservation. To clear a customs code, send `hs_code: null`; omission now preserves it. See [physical variants](docs/guides/physical-variants.md) for the shared controls and per-variant API updates.
 - Apply migration **0010** before deploying the matching API, webhook and jobs functions; verify the jobs schedule and Stripe webhook delivery. Review already-expired legacy sessions before reopening checkout.
+- Apply migration **0012** before deploying the matching API and jobs functions. The doctor now expects schema `0012`; the private notification payload table has no authenticated/anonymous access. Deploy the migration and functions together so new queued messages are not written against an older worker.
 - An uncertain create with no saved Stripe session ID can keep inventory reserved until a signed event or operator reconciliation resolves it. Read the [upgrade and recovery guide](docs/guides/checkout-reservations.md), also [in Spanish](docs/guides/reservas-checkout.md). Manual orders, deposit amounts, balances and non-Stripe expiry behavior are unchanged.
 
 ## 0.3.3 — Easier to find
