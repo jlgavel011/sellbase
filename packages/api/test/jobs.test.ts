@@ -1,3 +1,4 @@
+import type { NotifyMessage } from '@sellbase/core';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createSql, runJobs } from '../src/index.js';
 import { createTestStore, DB_URL, sql, type TestStore } from './helpers.js';
@@ -33,6 +34,38 @@ afterAll(async () => {
 });
 
 describe('outbox job claims and retries', () => {
+  it('continues durable work when every phase observer call throws', async () => {
+    const s = await createTestStore();
+    const eventId = await notificationEvent(s);
+    const phases: string[] = [];
+    expect(
+      await runJobs(s.deps, {
+        storeId: s.storeId,
+        onPhase(phase) {
+          phases.push(phase);
+          throw new Error('diagnostic observer unavailable');
+        },
+      }),
+    ).toEqual({ processed: 1, failed: 0, webhooks: { sent: 0, failed: 0 } });
+    expect(phases).toContain('notification_delivery');
+    expect(phases.at(-1)).toBe('checkout.reconcile');
+    expect(await eventState(eventId)).toEqual({ attempts: 1, last_error: null, processed: true });
+    expect(s.emails.map((message) => message.idempotency_key)).toEqual([
+      `order_confirmation-${eventId}`,
+    ]);
+  });
+
+  it('identifies the worker database connection for phase diagnostics', async () => {
+    const pool = createSql(DB_URL, { max: 1, applicationName: 'sellbase-jobs-test' });
+    try {
+      expect(await pool`select current_setting('application_name') as name`).toEqual([
+        { name: 'sellbase-jobs-test' },
+      ]);
+    } finally {
+      await pool.end();
+    }
+  });
+
   it('records notification factory failures without blocking events that do not send email', async () => {
     const s = await createTestStore();
     const eventId = await notificationEvent(s);
@@ -562,6 +595,196 @@ describe('outbox job claims and retries', () => {
     ).toEqual([{ status: 'pending' }]);
     expect(
       await sql`select notification_id from sellbase.notification_outbox where notification_id = ${notification!.id}`,
+    ).toHaveLength(1);
+  });
+});
+
+describe('notification retry payload and tenant boundaries', () => {
+  it('waits for the persisted backoff before retrying the same message', async () => {
+    const s = await createTestStore();
+    const eventId = await notificationEvent(s);
+    const provider = await s.deps.notify(s.storeId);
+    const messages: NotifyMessage[] = [];
+    s.deps.notify = async () => ({
+      ...provider,
+      async send(message) {
+        messages.push(structuredClone(message));
+        if (messages.length === 1) throw new Error('temporary provider failure');
+        return provider.send(message);
+      },
+    });
+    expect(await runJobs(s.deps, { storeId: s.storeId })).toMatchObject({
+      processed: 1,
+      failed: 1,
+    });
+    const state = () => sql<
+      {
+        attempts: number;
+        next_attempt_at: Date;
+        locked_at: Date | null;
+        payload: NotifyMessage;
+        last_error: string | null;
+        delay_seconds: number;
+      }[]
+    >`
+      select attempts, next_attempt_at, locked_at, payload, last_error,
+             extract(epoch from (next_attempt_at - updated_at))::float8 as delay_seconds
+        from sellbase.notification_outbox where store_id = ${s.storeId}`;
+    const [queued] = await state();
+    expect(queued).toMatchObject({
+      attempts: 1,
+      locked_at: null,
+      last_error: 'temporary provider failure',
+      delay_seconds: 30,
+    });
+    expect(await runJobs(s.deps, { storeId: s.storeId })).toMatchObject({
+      processed: 0,
+      failed: 0,
+    });
+    expect(messages).toHaveLength(1);
+    expect(await state()).toEqual([queued]);
+
+    await sql`update sellbase.notification_outbox set next_attempt_at = now() where store_id = ${s.storeId}`;
+    await runJobs(s.deps, { storeId: s.storeId });
+    expect(messages).toHaveLength(2);
+    expect(messages[1]).toEqual(messages[0]);
+    expect(s.emails).toHaveLength(1);
+    expect(await state()).toHaveLength(0);
+    expect(await eventState(eventId)).toEqual({ attempts: 1, last_error: null, processed: true });
+  });
+
+  it('delivers only the selected store while another store has active queued work', async () => {
+    const owner = await createTestStore();
+    const other = await createTestStore();
+    await notificationEvent(owner);
+    const otherEventId = await notificationEvent(other);
+    const [notification] = await sql<{ id: string }[]>`
+      insert into sellbase.notifications (store_id, channel, "to", template)
+      values (${other.storeId}, 'email', 'other@test.dev', 'order_confirmation') returning id`;
+    const payload: NotifyMessage = {
+      to: 'other@test.dev',
+      subject: 'Other store',
+      html: '<p>Other order</p>',
+      text: 'Other order',
+      idempotency_key: `other-${notification!.id}`,
+    };
+    await sql`
+      insert into sellbase.notification_outbox (notification_id, store_id, payload)
+      values (${notification!.id}, ${other.storeId}, ${sql.json(payload as never)})`;
+    const provider = await owner.deps.notify(owner.storeId);
+    const senderStores: string[] = [];
+    const adapterStores: string[] = [];
+    owner.deps.notificationSender = async (id) => {
+      senderStores.push(id);
+      return 'Owner Store <orders@owner.test>';
+    };
+    owner.deps.notify = async (id) => {
+      adapterStores.push(id);
+      return provider;
+    };
+
+    expect(await runJobs(owner.deps, { storeId: owner.storeId })).toMatchObject({
+      processed: 1,
+      failed: 0,
+    });
+    expect(senderStores).toEqual([owner.storeId]);
+    expect(adapterStores).toEqual([owner.storeId]);
+    expect(owner.emails).toHaveLength(1);
+    expect(other.emails).toHaveLength(0);
+    expect(await eventState(otherEventId)).toEqual({
+      attempts: 0,
+      last_error: null,
+      processed: false,
+    });
+    expect(
+      await sql`
+        select status, provider_message_id from sellbase.notifications where id = ${notification!.id}`,
+    ).toEqual([{ status: 'pending', provider_message_id: null }]);
+    expect(
+      await sql`
+        select attempts, locked_at, payload from sellbase.notification_outbox
+         where notification_id = ${notification!.id}`,
+    ).toEqual([{ attempts: 0, locked_at: null, payload }]);
+  });
+
+  it('commits the sender before provider I/O and keeps it when settings change on retry', async () => {
+    const s = await createTestStore();
+    await notificationEvent(s);
+    const provider = await s.deps.notify(s.storeId);
+    let sender = 'Original Store <orders@original.test>';
+    let resolutions = 0;
+    const messages: NotifyMessage[] = [];
+    s.deps.notificationSender = async () => {
+      resolutions += 1;
+      return sender;
+    };
+    s.deps.notify = async () => ({
+      ...provider,
+      async send(message) {
+        const [queued] = await sql<{ payload: NotifyMessage }[]>`
+          select payload from sellbase.notification_outbox where store_id = ${s.storeId}`;
+        expect(queued?.payload).toEqual(message);
+        messages.push(structuredClone(message));
+        if (messages.length === 1) throw new Error('provider acknowledgement lost');
+        return provider.send(message);
+      },
+    });
+
+    expect(await runJobs(s.deps, { storeId: s.storeId })).toMatchObject({
+      processed: 1,
+      failed: 1,
+    });
+    sender = 'Updated Store <orders@updated.test>';
+    await sql`update sellbase.notification_outbox set next_attempt_at = now() where store_id = ${s.storeId}`;
+    expect(await runJobs(s.deps, { storeId: s.storeId })).toMatchObject({
+      processed: 0,
+      failed: 0,
+    });
+    expect(messages).toHaveLength(2);
+    expect(messages[0]?.from).toBe('Original Store <orders@original.test>');
+    expect(messages[1]).toEqual(messages[0]);
+    expect(resolutions).toBe(1);
+    expect(s.emails).toHaveLength(1);
+  });
+
+  it('does not freeze a sender or send after another worker reclaimed the lease', async () => {
+    const s = await createTestStore();
+    await notificationEvent(s);
+    const entered = gate();
+    const release = gate();
+    let resolutions = 0;
+    s.deps.notificationSender = async () => {
+      resolutions += 1;
+      if (resolutions === 1) {
+        entered.release();
+        await release.promise;
+        return 'Stale Store <orders@stale.test>';
+      }
+      return 'Current Store <orders@current.test>';
+    };
+    const first = runJobs(s.deps, { storeId: s.storeId });
+    try {
+      await entered.promise;
+      await sql`
+        update sellbase.notification_outbox set locked_at = now() - interval '6 minutes'
+         where store_id = ${s.storeId}`;
+      expect(await runJobs(s.deps, { storeId: s.storeId })).toMatchObject({
+        processed: 0,
+        failed: 0,
+      });
+    } finally {
+      release.release();
+      await first;
+    }
+    expect(s.emails).toHaveLength(1);
+    expect(s.emails[0]?.from).toBe('Current Store <orders@current.test>');
+    expect(
+      await sql`select notification_id from sellbase.notification_outbox where store_id = ${s.storeId}`,
+    ).toHaveLength(0);
+    expect(
+      await sql`
+        select id from sellbase.order_events
+         where store_id = ${s.storeId} and type = 'notification.sent'`,
     ).toHaveLength(1);
   });
 });
