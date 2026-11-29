@@ -55,6 +55,9 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
             ...(normalized.provider_session_id
               ? { provider_session_id: normalized.provider_session_id }
               : {}),
+            ...(normalized.type === 'checkout.paid'
+              ? { payment: { amount: normalized.amount, currency: normalized.currency } }
+              : {}),
             status:
               normalized.type === 'checkout.expired'
                 ? 'expired'
@@ -76,7 +79,31 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
               } as never,
             )})`;
             return 'order_placed';
-          case 'order.balance_paid':
+          case 'order.balance_paid': {
+            const [order] = await tx<{ currency: string }[]>`
+              select currency::text as currency from sellbase.orders
+               where id = ${normalized.order_id} and store_id = ${storeId} for update`;
+            if (!order) {
+              throw sellbaseError(
+                'NOT_FOUND',
+                'Order not found for this store.',
+                'Check the order metadata in the provider dashboard.',
+              );
+            }
+            if (!Number.isSafeInteger(normalized.amount) || normalized.amount <= 0) {
+              throw sellbaseError(
+                'INVALID_AMOUNT',
+                'The balance payment amount is invalid.',
+                'Reconcile the payment before retrying the event.',
+              );
+            }
+            if (normalized.currency !== order.currency) {
+              throw sellbaseError(
+                'CURRENCY_MISMATCH',
+                'The payment currency does not match this order.',
+                'Reconcile the payment against the order before retrying the event.',
+              );
+            }
             await tx`select sellbase.record_order_payment(${normalized.order_id}, ${tx.json({
               provider,
               provider_payment_id: normalized.provider_payment_id,
@@ -86,6 +113,7 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
               raw: normalized.raw,
             } as never)})`;
             return 'balance_recorded';
+          }
           case 'checkout.expired':
             await tx`select sellbase.release_checkout_session(${normalized.checkout_session_id})`;
             return 'released';
@@ -108,7 +136,8 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
       const known = fromDbError(error);
       if (!known) console.error('[sellbase-webhooks] unexpected error', error);
       const body = toErrorResponse(known ?? error);
-      // 4xx tells the provider not to retry a bad request; 5xx makes it retry later.
+      // Unsuccessful deliveries may be retried by the provider. Failed validation
+      // rolls back the receipt together with any payment or reservation changes.
       const status =
         body.error.code === 'INTERNAL_ERROR' ? 500 : body.error.code === 'UNAUTHORIZED' ? 401 : 400;
       return c.json(body, status);

@@ -279,7 +279,11 @@ describe('stripePayments', () => {
       }),
     ).toMatchObject({ type: 'checkout.pending', method: 'oxxo' });
     expect(
-      adapter.mapEvent({ id: 'evt_3', type: 'checkout.session.expired', data: { object } }),
+      adapter.mapEvent({
+        id: 'evt_3',
+        type: 'checkout.session.expired',
+        data: { object: { ...object, payment_status: 'unpaid' } },
+      }),
     ).toMatchObject({ type: 'checkout.expired' });
     expect(
       adapter.mapEvent({
@@ -327,8 +331,118 @@ describe('stripePayments', () => {
       currency: 'MXN',
     });
     expect(
-      adapter.mapEvent({ id: 'evt_7', type: 'checkout.session.expired', data: { object } }),
+      adapter.mapEvent({
+        id: 'evt_7',
+        type: 'checkout.session.expired',
+        data: { object: { ...object, payment_status: 'unpaid' } },
+      }),
     ).toBeNull();
+  });
+});
+
+describe('Stripe Checkout webhook field validation', () => {
+  const adapter = stripePayments({ secretKey: 'sk_test_unused' });
+  const object = {
+    id: 'cs_validated',
+    payment_status: 'paid',
+    amount_total: 2500,
+    currency: 'usd',
+    payment_intent: 'pi_validated',
+    metadata: { sellbase_checkout_session_id: 'checkout-validated' },
+  };
+  const event = (fields: Record<string, unknown> = {}, type = 'checkout.session.completed') => ({
+    id: 'evt_validated',
+    type,
+    data: { object: { ...object, ...fields } },
+  });
+
+  it.each([
+    { name: 'missing status', fields: { payment_status: undefined } },
+    { name: 'unknown status', fields: { payment_status: 'unknown' } },
+    { name: 'missing session ID', fields: { id: undefined } },
+    { name: 'missing amount', fields: { amount_total: undefined } },
+    { name: 'string amount', fields: { amount_total: '2500' } },
+    { name: 'negative amount', fields: { amount_total: -1 } },
+    { name: 'fractional amount', fields: { amount_total: 1.5 } },
+    { name: 'unsafe amount', fields: { amount_total: Number.MAX_SAFE_INTEGER + 1 } },
+    { name: 'missing currency', fields: { currency: null } },
+    { name: 'invalid currency', fields: { currency: 'US' } },
+    { name: 'missing positive payment ID', fields: { payment_intent: null } },
+    { name: 'another Stripe object ID', fields: { payment_intent: 'cs_validated' } },
+    { name: 'incomplete PaymentIntent ID', fields: { payment_intent: 'pi_' } },
+    { name: 'PaymentIntent ID whitespace', fields: { payment_intent: 'pi_validated\n' } },
+    { name: 'client secret instead of ID', fields: { payment_intent: 'pi_validated_secret_test' } },
+    { name: 'nonzero free payment', fields: { payment_status: 'no_payment_required' } },
+  ])('rejects $name before mapping a payment', ({ fields }) => {
+    expect(() => adapter.mapEvent(event(fields))).toThrow();
+  });
+
+  it('requires paid status on asynchronous success', () => {
+    expect(() =>
+      adapter.mapEvent(
+        event({ payment_status: 'unpaid' }, 'checkout.session.async_payment_succeeded'),
+      ),
+    ).toThrow();
+  });
+
+  it.each(['checkout.session.async_payment_failed', 'checkout.session.expired'])(
+    'rejects %s with paid status before it can release a reservation',
+    (type) => {
+      expect(() => adapter.mapEvent(event({}, type))).toThrow();
+    },
+  );
+
+  it('maps a zero-value no-payment-required completion without a PaymentIntent', () => {
+    expect(
+      adapter.mapEvent(
+        event({ payment_status: 'no_payment_required', amount_total: 0, payment_intent: null }),
+      ),
+    ).toMatchObject({
+      type: 'checkout.paid',
+      amount: 0,
+      currency: 'USD',
+      provider_payment_id: object.id,
+    });
+  });
+
+  it('ignores unrelated and unsupported event types before inspecting their data', () => {
+    for (const type of ['charge.succeeded', 'checkout.session.future_event']) {
+      expect(adapter.mapEvent({ id: 'evt_ignored', type, data: null })).toBeNull();
+    }
+  });
+
+  it.each(['setup', 'subscription'])(
+    'ignores unrelated %s sessions before validating payment fields',
+    (mode) => {
+      expect(
+        adapter.mapEvent(
+          event({
+            mode,
+            metadata: {},
+            client_reference_id: null,
+            amount_total: null,
+            currency: null,
+            payment_intent: null,
+            payment_status: 'no_payment_required',
+          }),
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it('still rejects malformed payment fields when metadata claims Sellbase ownership', () => {
+    expect(() =>
+      adapter.mapEvent(
+        event({
+          metadata: { sellbase_checkout_session_id: 'checkout-validated' },
+          client_reference_id: null,
+          amount_total: null,
+          currency: null,
+          payment_intent: null,
+          payment_status: 'no_payment_required',
+        }),
+      ),
+    ).toThrow();
   });
 });
 
