@@ -11,10 +11,14 @@ export async function recordCheckoutProviderState(
     checkout_session_id: string;
     provider_session_id?: string;
     status: CheckoutProviderStatus | 'failed';
+    payment?: { amount: number; currency: string };
   },
 ) {
-  const [session] = await tx<{ provider_session_id: string | null; status: string }[]>`
-    select provider_session_id, status from sellbase.checkout_sessions
+  const [session] = await tx<
+    { provider_session_id: string | null; status: string; amount_total: number; currency: string }[]
+  >`
+    select provider_session_id, status, amount_total, currency::text as currency
+      from sellbase.checkout_sessions
      where id = ${input.checkout_session_id} and store_id = ${input.storeId}
        and provider = ${input.provider} for update`;
   if (!session) {
@@ -35,6 +39,27 @@ export async function recordCheckoutProviderState(
       'The provider session does not match this checkout.',
       'Reconcile the checkout metadata before retrying the event.',
     );
+  }
+  if (input.payment) {
+    // amount_total is the charge due now, including deposit checkouts. The full
+    // order total remains in totals_snapshot and may intentionally be larger.
+    if (
+      !Number.isSafeInteger(input.payment.amount) ||
+      input.payment.amount !== session.amount_total
+    ) {
+      throw sellbaseError(
+        'INVALID_AMOUNT',
+        'The payment amount does not match this checkout.',
+        'Reconcile the payment against the checkout before retrying the event.',
+      );
+    }
+    if (input.payment.currency !== session.currency) {
+      throw sellbaseError(
+        'CURRENCY_MISMATCH',
+        'The payment currency does not match this checkout.',
+        'Reconcile the payment against the checkout before retrying the event.',
+      );
+    }
   }
   if (session.status !== 'open') return false;
   await tx`

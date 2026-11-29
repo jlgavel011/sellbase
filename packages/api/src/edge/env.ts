@@ -16,17 +16,20 @@ function env(name: string): string {
  * Builds production dependencies inside a Supabase Edge Function. Adapter factories are
  * provided by the caller so this file stays free of provider SDKs.
  */
-export function edgeDeps(adapters: {
-  payments: (secrets: Record<string, string>) => PaymentsAdapter;
-  shipping: (config: Record<string, unknown>) => ShippingAdapter;
-  notify: (secrets: Record<string, string> | null, from: string) => NotifyAdapter;
-}): Deps {
+export function edgeDeps(
+  adapters: {
+    payments: (secrets: Record<string, string>) => PaymentsAdapter;
+    shipping: (config: Record<string, unknown>) => ShippingAdapter;
+    notify: (secrets: Record<string, string> | null, from: string) => NotifyAdapter;
+  },
+  options: { applicationName?: string } = {},
+): Deps {
   const url = env('SUPABASE_URL');
   const serviceKey = env('SUPABASE_SERVICE_ROLE_KEY');
   // Local stack only: the default DB host (supabase_db_<project>) has underscores, which
   // Deno's resolver rejects. config.toml points SELLBASE_DB_HOST at a valid alias.
   const host = Deno.env.get('SELLBASE_DB_HOST');
-  const sql = createSql(env('SUPABASE_DB_URL'), { max: 3, ...(host ? { host } : {}) });
+  const sql = createSql(env('SUPABASE_DB_URL'), { max: 3, ...options, ...(host ? { host } : {}) });
   const supabase = createClient(url, serviceKey, { auth: { persistSession: false } });
   const publicUrl = Deno.env.get('SELLBASE_PUBLIC_URL') ?? url;
   let storeId: string | null = null;

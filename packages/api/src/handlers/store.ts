@@ -412,8 +412,16 @@ export async function runDoctor(deps: Deps, storeId: string): Promise<DoctorResp
         'live_check',
         'Live payment check',
         'warn',
-        `The check was paid but the refund failed: ${check.error ?? 'unknown error'}.`,
-        'Refund it from the Stripe dashboard (Payments), then run the check again if needed.',
+        'The check was paid, but its refund is failed or unconfirmed.',
+        'Reconcile the payment and refund in Stripe and the stored live-check status before starting another check.',
+      );
+    else if (check?.status === 'paid' || check?.status === 'refund_pending')
+      add(
+        'live_check',
+        'Live payment check',
+        'warn',
+        'The check was paid; its refund is pending or unconfirmed.',
+        'Reconcile the payment and refund in Stripe and the stored live-check status. Do not repeat an unresolved refund or start another check.',
       );
     else
       add(
@@ -421,9 +429,11 @@ export async function runDoctor(deps: Deps, storeId: string): Promise<DoctorResp
         'Live payment check',
         'warn',
         check?.status === 'pending'
-          ? 'A live check is waiting to be paid.'
+          ? 'A live check is awaiting payment or checkout confirmation.'
           : 'No real charge has been verified yet.',
-        'Run payments_live_check (POST /integrations/stripe/live-check) and pay the minimum amount; it is refunded automatically.',
+        check?.status === 'pending'
+          ? 'Finish the existing checkout if available; otherwise reconcile it in Stripe and the stored status before starting another check.'
+          : 'Run payments_live_check (POST /integrations/stripe/live-check) and pay the minimum amount; an automatic refund is attempted.',
       );
   }
 

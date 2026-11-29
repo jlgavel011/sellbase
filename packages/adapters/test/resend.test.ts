@@ -114,3 +114,132 @@ describe('resendNotify connection test', () => {
     );
   });
 });
+
+describe('resendNotify delivery acknowledgment and deadlines', () => {
+  const message = {
+    to: 'buyer@shop.test',
+    subject: 'Order confirmation',
+    html: '<p>Order received</p>',
+    text: 'Order received',
+    idempotency_key: 'stable-delivery-key',
+  };
+
+  it.each([
+    { name: 'missing ID', body: {} },
+    { name: 'empty ID', body: { id: '' } },
+    { name: 'whitespace ID', body: { id: '   ' } },
+    { name: 'non-string ID', body: { id: 42 } },
+    { name: 'null response', body: null },
+  ])('rejects an ambiguous success with $name', async ({ body }) => {
+    const { adapter } = adapterFor(Response.json(body));
+    await expect(adapter.send(message)).rejects.toMatchObject({
+      code: 'INTERNAL_ERROR',
+      message: 'Resend did not return a message ID; delivery is unconfirmed.',
+    });
+  });
+
+  it.each(['', 'not JSON'])('rejects an unreadable success body: %j', async (body) => {
+    const { adapter } = adapterFor(new Response(body, { status: 200 }));
+    await expect(adapter.send(message)).rejects.toMatchObject({
+      code: 'INTERNAL_ERROR',
+      message: 'Resend did not return a message ID; delivery is unconfirmed.',
+    });
+  });
+
+  it('retries an ambiguous response with the same request and idempotency key', async () => {
+    const doFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ id: 'accepted-message' }));
+    const adapter = resendNotify({
+      apiKey: 're_test',
+      from: 'Store <orders@shop.test>',
+      fetch: doFetch,
+    });
+
+    await expect(adapter.send(message)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    await expect(adapter.send(message)).resolves.toEqual({
+      provider_message_id: 'accepted-message',
+    });
+    const requests = doFetch.mock.calls.map(([, init]) => ({
+      body: init?.body,
+      key: new Headers(init?.headers).get('idempotency-key'),
+    }));
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toEqual(requests[1]);
+    expect(requests[0]?.key).toBe(message.idempotency_key);
+  });
+
+  it.each(['headers', 'body'] as const)(
+    'bounds a stalled response %s with one deadline',
+    async (phase) => {
+      vi.useFakeTimers();
+      try {
+        let signal: AbortSignal | undefined;
+        const doFetch = vi.fn<typeof fetch>((_url, init) => {
+          signal = init?.signal ?? undefined;
+          if (!signal) throw new Error('The request must be cancellable.');
+          const requestSignal = signal;
+          if (phase === 'headers') {
+            return new Promise<Response>((_resolve, reject) => {
+              requestSignal.addEventListener(
+                'abort',
+                () => reject(new DOMException('Aborted', 'AbortError')),
+                { once: true },
+              );
+            });
+          }
+          // Headers consume part of the budget; reading the body must not restart it.
+          return new Promise<Response>((resolve) => {
+            setTimeout(() => {
+              resolve(
+                new Response(
+                  new ReadableStream({
+                    start(controller) {
+                      requestSignal.addEventListener(
+                        'abort',
+                        () => controller.error(new DOMException('Aborted', 'AbortError')),
+                        { once: true },
+                      );
+                    },
+                  }),
+                ),
+              );
+            }, 4_000);
+          });
+        });
+        const adapter = resendNotify({
+          apiKey: 're_test',
+          from: 'Store <orders@shop.test>',
+          fetch: doFetch,
+        });
+        const failure = expect(adapter.send(message)).rejects.toMatchObject({
+          code: 'INTERNAL_ERROR',
+          details: { timeout_ms: 10_000 },
+        });
+
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await failure;
+        expect(signal?.aborted).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('clears the request deadline after a confirmed delivery', async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter } = adapterFor(Response.json({ id: 'accepted-message' }));
+      await expect(adapter.send(message)).resolves.toEqual({
+        provider_message_id: 'accepted-message',
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

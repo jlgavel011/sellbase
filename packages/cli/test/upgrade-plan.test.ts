@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { pendingMigrations, planFile } from '../src/upgrade-plan.js';
 import { sha256Hex } from '../src/util.js';
@@ -60,12 +61,14 @@ describe('planFile', () => {
 describe('mcpCommand', () => {
   it('uses npx when installed from npm and node + this file from a local checkout', async () => {
     const { mcpCommand } = await import('../src/init.js');
-    expect(mcpCommand('/app/node_modules/sellbase/dist/cli.js')).toEqual({
+    const installedFile = resolve('app', 'node_modules', 'sellbase', 'dist', 'cli.js');
+    expect(mcpCommand(installedFile)).toEqual({
       command: 'npx',
       args: ['sellbase', 'mcp'],
     });
-    const local = mcpCommand('/Users/me/sellbase/packages/cli/dist/cli.js');
+    const localFile = resolve('sellbase', 'packages', 'cli', 'dist', 'cli.js');
+    const local = mcpCommand(localFile);
     expect(local.command).toBe(process.execPath);
-    expect(local.args).toEqual(['/Users/me/sellbase/packages/cli/dist/cli.js', 'mcp']);
+    expect(local.args).toEqual([localFile, 'mcp']);
   });
 });

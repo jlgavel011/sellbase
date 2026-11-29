@@ -9,7 +9,8 @@ import { recordCheckoutProviderState } from './checkout-lifecycle.js';
 /**
  * Payment provider webhooks (SPEC §8 step 3). Signature first, then the event id is
  * recorded in `processed_webhooks` in the same transaction as its effect, so duplicates
- * and retries are no-ops and a crash never leaves half an order.
+ * and retries are no-ops and a crash never leaves half an order. Live-check receipts
+ * mark delivery; their separate durable refund claim controls provider I/O and retries.
  */
 export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
   const app = new Hono().basePath(basePath);
@@ -55,6 +56,9 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
             ...(normalized.provider_session_id
               ? { provider_session_id: normalized.provider_session_id }
               : {}),
+            ...(normalized.type === 'checkout.paid'
+              ? { payment: { amount: normalized.amount, currency: normalized.currency } }
+              : {}),
             status:
               normalized.type === 'checkout.expired'
                 ? 'expired'
@@ -76,7 +80,31 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
               } as never,
             )})`;
             return 'order_placed';
-          case 'order.balance_paid':
+          case 'order.balance_paid': {
+            const [order] = await tx<{ currency: string }[]>`
+              select currency::text as currency from sellbase.orders
+               where id = ${normalized.order_id} and store_id = ${storeId} for update`;
+            if (!order) {
+              throw sellbaseError(
+                'NOT_FOUND',
+                'Order not found for this store.',
+                'Check the order metadata in the provider dashboard.',
+              );
+            }
+            if (!Number.isSafeInteger(normalized.amount) || normalized.amount <= 0) {
+              throw sellbaseError(
+                'INVALID_AMOUNT',
+                'The balance payment amount is invalid.',
+                'Reconcile the payment before retrying the event.',
+              );
+            }
+            if (normalized.currency !== order.currency) {
+              throw sellbaseError(
+                'CURRENCY_MISMATCH',
+                'The payment currency does not match this order.',
+                'Reconcile the payment against the order before retrying the event.',
+              );
+            }
             await tx`select sellbase.record_order_payment(${normalized.order_id}, ${tx.json({
               provider,
               provider_payment_id: normalized.provider_payment_id,
@@ -86,6 +114,7 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
               raw: normalized.raw,
             } as never)})`;
             return 'balance_recorded';
+          }
           case 'checkout.expired':
             await tx`select sellbase.release_checkout_session(${normalized.checkout_session_id})`;
             return 'released';
@@ -101,14 +130,20 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
       });
       // Deliver files and send the confirmation right away; pg_cron retries if this fails.
       if (outcome === 'order_placed' || outcome === 'balance_recorded') kickJobs(deps);
-      if (outcome === 'live_check' && normalized?.type === 'live_check.paid')
+      // A receipt may have committed before the live-check claim. Revisit duplicates
+      // so unclaimed work recovers; the claim prevents another provider refund attempt.
+      if (
+        (outcome === 'live_check' || outcome === 'duplicate') &&
+        normalized?.type === 'live_check.paid'
+      )
         await completeLiveCheck(deps, storeId, normalized);
       return c.json({ received: true, outcome });
     } catch (error) {
       const known = fromDbError(error);
       if (!known) console.error('[sellbase-webhooks] unexpected error', error);
       const body = toErrorResponse(known ?? error);
-      // 4xx tells the provider not to retry a bad request; 5xx makes it retry later.
+      // Unsuccessful deliveries may be retried by the provider. Checkout validation
+      // rolls back its receipt and local changes; live-check retries revisit their claim.
       const status =
         body.error.code === 'INTERNAL_ERROR' ? 500 : body.error.code === 'UNAUTHORIZED' ? 401 : 400;
       return c.json(body, status);

@@ -26,14 +26,17 @@ async function paidOrder() {
       cancel_url: 'https://shop.test/no',
     },
   });
+  expect(checkout.status, JSON.stringify(checkout.body)).toBe(200);
+  const checkoutId = checkout.body.checkout_session_id as string;
   const total = s.payments.created.at(-1)?.amount_total ?? 0;
+  expect(total).toBeGreaterThan(0);
   const eventId = `evt_${crypto.randomUUID()}`;
-  await sendWebhook(s, {
+  const paid = await sendWebhook(s, {
     id: eventId,
     data: {
       type: 'checkout.paid',
       provider_event_id: eventId,
-      checkout_session_id: checkout.body.checkout_session_id,
+      checkout_session_id: checkoutId,
       provider_payment_id: `pi_${crypto.randomUUID()}`,
       method: 'card',
       amount: total,
@@ -41,9 +44,37 @@ async function paidOrder() {
       raw: {},
     },
   });
+  expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+  expect(paid.body.outcome).toBe('order_placed');
   await runJobs(s.deps, { storeId: s.storeId });
-  const orders = await s.request('GET', '/orders?limit=1', { token });
-  return { id: orders.body.data[0].id as string, total };
+  // The shared store contains earlier orders. Resolve this checkout's order
+  // directly instead of depending on list order or timestamp/UUID tie-breakers.
+  const orders = await sql<
+    {
+      id: string;
+      number: number;
+      amount_paid: number;
+      amount_refunded: number;
+      payment_status: string;
+    }[]
+  >`
+    select id, number, amount_paid, amount_refunded, payment_status from sellbase.orders
+     where checkout_session_id = ${checkoutId} and store_id = ${s.storeId}`;
+  expect(orders).toHaveLength(1);
+  const order = orders[0]!;
+  expect(order).toMatchObject({
+    amount_paid: total,
+    amount_refunded: 0,
+    payment_status: 'paid',
+  });
+  const status = await s.request('GET', `/storefront/checkout/${checkoutId}`);
+  expect(status.status, JSON.stringify(status.body)).toBe(200);
+  expect(status.body).toMatchObject({
+    checkout_session_id: checkoutId,
+    status: 'paid',
+    order: { number: order.number, amount_paid: total, payment_status: 'paid' },
+  });
+  return { id: order.id, total };
 }
 
 const stock = async () =>
@@ -212,9 +243,21 @@ describe('cancel', () => {
     >`select expires_at <= now() as expired from sellbase.digital_grants where order_id = ${id}`;
     expect(grant?.expired).toBe(true);
 
+    const cancellations = await sql<
+      { id: string; payload: { notify: boolean; refunded_amount: number } }[]
+    >`
+      select id, payload from sellbase.events
+       where store_id = ${s.storeId} and entity = 'order' and entity_id = ${id}
+         and type = 'order.cancelled'`;
+    expect(cancellations).toHaveLength(1);
+    expect(cancellations[0]?.payload).toEqual({ notify: true, refunded_amount: total });
+
     await runJobs(s.deps, { storeId: s.storeId });
-    const email = s.emails.find((m) => m.subject.includes('cancelado'));
-    expect(email?.text).toContain('reembolsamos');
+    const emails = s.emails.filter(
+      (message) => message.idempotency_key === `order_cancelled-${cancellations[0]!.id}`,
+    );
+    expect(emails).toHaveLength(1);
+    expect(emails[0]?.text).toContain('reembolsamos');
 
     const again = await s.request('POST', `/orders/${id}/cancel`, {
       token,

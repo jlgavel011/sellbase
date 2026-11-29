@@ -43,9 +43,21 @@ interface OutboxEvent {
  * durable queue. Event effects and rendered messages commit together; provider I/O runs
  * after commit without holding a database connection. Triggered after writes and by cron.
  */
-export async function runJobs(deps: Deps, options: { limit?: number; storeId?: string } = {}) {
+export async function runJobs(
+  deps: Deps,
+  options: { limit?: number; storeId?: string; onPhase?: (phase: string) => void } = {},
+) {
   const { sql } = deps;
+  const phase = (name: string) => {
+    try {
+      options.onPhase?.(name);
+    } catch {
+      /* Diagnostics must not change worker behavior. */
+    }
+  };
+  phase('checkout.release_expired');
   await sql`select sellbase.release_expired_checkouts()`;
+  phase('events.scan');
 
   const summary = { processed: 0, failed: 0 };
   const events = await sql<{ id: string; store_id: string }[]>`
@@ -54,6 +66,7 @@ export async function runJobs(deps: Deps, options: { limit?: number; storeId?: s
        ${options.storeId ? sql`and store_id = ${options.storeId}` : sql``}
      order by created_at limit ${options.limit ?? 50}`;
 
+  phase('events.process');
   for (const event of events) {
     const outcome = await sql.begin(async (tx) => {
       const [locked] = await tx<OutboxEvent[]>`
@@ -80,11 +93,16 @@ export async function runJobs(deps: Deps, options: { limit?: number; storeId?: s
     if (outcome === 'processed') summary.processed += 1;
     if (outcome === 'failed') summary.failed += 1;
   }
+  phase('booking_reminders');
   await sendReminders(deps, summary, options.storeId);
+  phase('notification_delivery');
   await deliverPendingNotifications(deps, summary, options.storeId);
+  phase('cart_recoveries');
   summary.processed += await sendCartRecoveries(deps, options.storeId);
+  phase('outgoing_webhooks');
   const hooks = await deliverWebhooks(deps, options.storeId ? { storeId: options.storeId } : {});
   // Fulfillment and notifications must not wait behind a slow payment provider.
+  phase('checkout.reconcile');
   await reconcileCheckoutExpirations(deps, options);
   return { ...summary, webhooks: hooks };
 }
@@ -459,6 +477,24 @@ async function deliverPendingNotifications(
     if (!claimed) continue;
 
     try {
+      // Freeze the effective sender before the first provider call. Re-resolving a
+      // changed store/env default on retry would change the provider request under
+      // its existing idempotency key. Resolve outside SQL to avoid pool starvation.
+      if (!claimed.payload.from && deps.notificationSender) {
+        const from = await deps.notificationSender(claimed.store_id);
+        if (from) {
+          const payload = { ...claimed.payload, from };
+          const frozen = await sql.begin(async (tx) => {
+            if (!(await ownsNotificationClaim(tx, claimed))) return false;
+            await tx`
+              update sellbase.notification_outbox set payload = ${tx.json(payload as never)}
+               where notification_id = ${claimed.notification_id} and store_id = ${claimed.store_id}`;
+            return true;
+          });
+          if (!frozen) continue;
+          claimed.payload = payload;
+        }
+      }
       const adapter = adapters.get(claimed.store_id) ?? (await deps.notify(claimed.store_id));
       adapters.set(claimed.store_id, adapter);
       const sent = await adapter.send(claimed.payload);

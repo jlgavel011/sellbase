@@ -37,21 +37,18 @@ create temp table notification_jobs_requests (
   headers jsonb,
   timeout_milliseconds integer
 );
-create or replace function net.http_post(
-  url text, body jsonb default '{}', params jsonb default '{}',
-  headers jsonb default '{"Content-Type":"application/json"}', timeout_milliseconds integer default 5000
-) returns bigint language plpgsql as $$
-declare request_id bigint;
-begin
-  insert into pg_temp.notification_jobs_requests (url, headers, timeout_milliseconds)
-  values (url, headers, timeout_milliseconds) returning id into request_id;
-  return request_id;
-end;
-$$;
+-- pg_net sends only after commit. Capture newly queued requests and roll them
+-- back, instead of replacing an extension-owned function.
 create function pg_temp.notification_invoke_count() returns bigint language plpgsql as $$
+declare previous_request_id bigint;
 begin
   truncate pg_temp.notification_jobs_requests;
+  select coalesce(max(id), 0) into previous_request_id
+    from net.http_request_queue where url = 'https://jobs.test/notifications';
   perform sellbase.invoke_jobs();
+  insert into pg_temp.notification_jobs_requests (url, headers, timeout_milliseconds)
+  select url, headers, timeout_milliseconds from net.http_request_queue
+   where id > previous_request_id and url = 'https://jobs.test/notifications';
   return (select count(*) from pg_temp.notification_jobs_requests);
 end;
 $$;
