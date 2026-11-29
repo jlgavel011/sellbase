@@ -4,13 +4,15 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
-const { routeList, BRAND } = await import(join(root, 'packages/core/dist/index.js'));
+const { routeList, BRAND } = await import(
+  pathToFileURL(join(root, 'packages/core/dist/index.js')).href
+);
 
-const read = (p) => readFile(join(root, p), 'utf8');
+const read = async (p) => (await readFile(join(root, p), 'utf8')).replace(/\r\n/g, '\n');
 
 // ── API reference from the route contracts ──────────────────────────────────
 const tags = [...new Set(routeList.map((r) => r.tag))];
@@ -102,7 +104,7 @@ for (const [path, raw] of Object.entries(outputs)) {
   const content = path.endsWith('.txt')
     ? raw
     : await prettier.format(raw, { ...options, filepath: abs });
-  const current = existsSync(abs) ? await readFile(abs, 'utf8') : null;
+  const current = existsSync(abs) ? (await readFile(abs, 'utf8')).replace(/\r\n/g, '\n') : null;
   if (current === content) continue;
   if (check) stale.push(path);
   else {
