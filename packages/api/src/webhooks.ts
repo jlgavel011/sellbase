@@ -9,7 +9,8 @@ import { recordCheckoutProviderState } from './checkout-lifecycle.js';
 /**
  * Payment provider webhooks (SPEC §8 step 3). Signature first, then the event id is
  * recorded in `processed_webhooks` in the same transaction as its effect, so duplicates
- * and retries are no-ops and a crash never leaves half an order.
+ * and retries are no-ops and a crash never leaves half an order. Live-check receipts
+ * mark delivery; their separate durable refund claim controls provider I/O and retries.
  */
 export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
   const app = new Hono().basePath(basePath);
@@ -129,15 +130,20 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
       });
       // Deliver files and send the confirmation right away; pg_cron retries if this fails.
       if (outcome === 'order_placed' || outcome === 'balance_recorded') kickJobs(deps);
-      if (outcome === 'live_check' && normalized?.type === 'live_check.paid')
+      // A receipt may have committed before the live-check claim. Revisit duplicates
+      // so unclaimed work recovers; the claim prevents another provider refund attempt.
+      if (
+        (outcome === 'live_check' || outcome === 'duplicate') &&
+        normalized?.type === 'live_check.paid'
+      )
         await completeLiveCheck(deps, storeId, normalized);
       return c.json({ received: true, outcome });
     } catch (error) {
       const known = fromDbError(error);
       if (!known) console.error('[sellbase-webhooks] unexpected error', error);
       const body = toErrorResponse(known ?? error);
-      // Unsuccessful deliveries may be retried by the provider. Failed validation
-      // rolls back the receipt together with any payment or reservation changes.
+      // Unsuccessful deliveries may be retried by the provider. Checkout validation
+      // rolls back its receipt and local changes; live-check retries revisit their claim.
       const status =
         body.error.code === 'INTERNAL_ERROR' ? 500 : body.error.code === 'UNAUTHORIZED' ? 401 : 400;
       return c.json(body, status);

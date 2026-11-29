@@ -24,13 +24,15 @@ export interface StripeConfig {
   last_webhook_livemode?: boolean;
   live_check?: {
     id: string;
-    status: 'pending' | 'paid' | 'refunded' | 'refund_failed';
+    status: 'pending' | 'paid' | 'refund_pending' | 'refunded' | 'refund_failed';
     amount: number;
     currency: string;
     created_at: string;
     paid_at?: string;
+    refund_attempted_at?: string;
     refunded_at?: string;
     provider_payment_id?: string;
+    provider_refund_id?: string;
     error?: string;
   };
 }
@@ -137,6 +139,36 @@ export async function startLiveCheck(deps: Deps, storeId: string, successUrl: st
   }
   const id = crypto.randomUUID();
   const expiresAt = new Date(deps.now().getTime() + 60 * 60_000);
+  // Reserve the single tracked check before provider I/O. Never erase a payment
+  // or an uncertain checkout/refund attempt just because the owner starts again.
+  await deps.sql.begin(async (tx) => {
+    const [row] = await tx<{ config: StripeConfig }[]>`
+      select config from sellbase.integrations
+       where store_id = ${storeId} and provider = 'stripe' for update`;
+    if (!row) {
+      throw sellbaseError('VALIDATION_ERROR', 'Stripe is not connected.', 'Connect Stripe first.');
+    }
+    if (row.config.live_check && row.config.live_check.status !== 'refunded') {
+      throw sellbaseError(
+        'INVALID_TRANSITION',
+        'The previous live check is still unresolved.',
+        'Finish or reconcile that check and its stored status before starting another one. Do not repeat an unconfirmed refund.',
+        { live_check_id: row.config.live_check.id },
+      );
+    }
+    await tx`
+      update sellbase.integrations
+         set config = config || ${tx.json({
+           live_check: {
+             id,
+             status: 'pending',
+             amount,
+             currency,
+             created_at: deps.now().toISOString(),
+           },
+         } as never)}
+       where store_id = ${storeId} and provider = 'stripe'`;
+  });
   const checkout = await adapter.createCheckout({
     checkout_session_id: null,
     live_check_id: id,
@@ -154,9 +186,6 @@ export async function startLiveCheck(deps: Deps, storeId: string, successUrl: st
     idempotency_key: `live-check-${id}`,
   });
   if (checkout.mode !== 'redirect') throw new Error('live checks need a redirect checkout');
-  await patchStripeConfig(deps, storeId, {
-    live_check: { id, status: 'pending', amount, currency, created_at: deps.now().toISOString() },
-  });
   return {
     live_check_id: id,
     url: checkout.url,
@@ -166,47 +195,110 @@ export async function startLiveCheck(deps: Deps, storeId: string, successUrl: st
   };
 }
 
-/** Webhook side of the live check: record the payment and refund it right away. */
+/**
+ * Claim one refund attempt before provider I/O. An unresolved claim survives a
+ * timeout or crash and requires reconciliation; a webhook retry must not refund again.
+ */
 export async function completeLiveCheck(
   deps: Deps,
   storeId: string,
   event: { live_check_id: string; provider_payment_id: string; amount: number; currency: string },
 ) {
-  const config = await loadStripeConfig(deps, storeId);
-  const check = config.live_check;
-  if (!check || check.id !== event.live_check_id || check.status === 'refunded') return;
-  const paid = {
-    ...check,
-    status: 'paid' as const,
-    paid_at: deps.now().toISOString(),
-    provider_payment_id: event.provider_payment_id,
-  };
-  await patchStripeConfig(deps, storeId, { live_check: paid });
   const adapter = await deps.payments(storeId);
-  try {
-    if (!adapter) throw new Error('Stripe is not connected.');
-    const refund = await adapter.refund({
-      provider_payment_id: event.provider_payment_id,
-      amount: event.amount,
-      reason: 'Sellbase live check',
-      idempotency_key: `live-check-refund-${check.id}`,
-    });
-    if (refund.status === 'failed') throw new Error('Stripe reported the refund as failed.');
-    await patchStripeConfig(deps, storeId, {
-      live_check: { ...paid, status: 'refunded', refunded_at: deps.now().toISOString() },
-    });
-  } catch (error) {
-    await patchStripeConfig(deps, storeId, {
-      live_check: {
-        ...paid,
-        status: 'refund_failed',
-        error: error instanceof Error ? error.message : String(error),
-      },
-    });
+  if (!adapter) {
+    throw sellbaseError(
+      'VALIDATION_ERROR',
+      'Stripe is not connected.',
+      'Reconnect only after reconciling the existing live check.',
+    );
   }
-  const { actor_type, actor_id } = { actor_type: 'webhook', actor_id: 'stripe' };
+  const prepared = await deps.sql.begin(async (tx) => {
+    const [row] = await tx<{ config: StripeConfig }[]>`
+      select config from sellbase.integrations
+       where store_id = ${storeId} and provider = 'stripe' for update`;
+    const check = row?.config.live_check;
+    if (!check || check.id !== event.live_check_id) return null;
+    if (
+      !Number.isSafeInteger(event.amount) ||
+      event.amount <= 0 ||
+      event.amount !== check.amount ||
+      event.currency !== check.currency ||
+      (check.provider_payment_id && check.provider_payment_id !== event.provider_payment_id)
+    ) {
+      throw sellbaseError(
+        'VALIDATION_ERROR',
+        'The live-check payment does not match the recorded check.',
+        'Verify the expected amount, currency and payment in Stripe before reconciling this check.',
+      );
+    }
+    // Legacy paid/refund_failed states can also hide an accepted provider refund.
+    // Only a check with no refund claim may initiate an automatic attempt.
+    if (check.status !== 'pending') return null;
+    const pending = {
+      ...check,
+      status: 'refund_pending' as const,
+      paid_at: deps.now().toISOString(),
+      refund_attempted_at: deps.now().toISOString(),
+      provider_payment_id: event.provider_payment_id,
+      error: 'The refund outcome has not been confirmed.',
+    };
+    await tx`
+      update sellbase.integrations set config = config || ${tx.json({ live_check: pending } as never)}
+       where store_id = ${storeId} and provider = 'stripe'`;
+    await tx`
+      insert into sellbase.audit_log (store_id, actor_type, actor_id, action, entity, diff)
+      values (${storeId}, 'webhook', 'stripe', 'integration.live_check', 'integration',
+              ${tx.json({ live_check_id: check.id, amount: check.amount, currency: check.currency, status: 'refund_pending' } as never)})`;
+    return pending;
+  });
+  if (!prepared) return;
+
+  let refund;
+  try {
+    refund = await adapter.refund({
+      provider_payment_id: prepared.provider_payment_id,
+      amount: prepared.amount,
+      reason: 'Sellbase live check',
+      idempotency_key: `live-check-refund-${prepared.id}`,
+    });
+  } catch {
+    // The provider may have accepted the request. Keep the claim and never expose
+    // its error body or issue a fresh refund merely to make a retry succeed.
+    throw sellbaseError(
+      'INTERNAL_ERROR',
+      'The live-check refund outcome could not be confirmed.',
+      'Reconcile the payment and refund in Stripe, then update the stored live-check status before starting another check.',
+      { live_check_id: prepared.id },
+    );
+  }
+
+  const paid: NonNullable<StripeConfig['live_check']> = { ...prepared };
+  delete paid.error;
+  const completed: NonNullable<StripeConfig['live_check']> = {
+    ...paid,
+    provider_refund_id: refund.provider_refund_id,
+    status:
+      refund.status === 'succeeded'
+        ? 'refunded'
+        : refund.status === 'failed'
+          ? 'refund_failed'
+          : 'refund_pending',
+    ...(refund.status === 'succeeded'
+      ? { refunded_at: deps.now().toISOString() }
+      : {
+          error:
+            refund.status === 'failed'
+              ? 'Stripe reported the refund as failed.'
+              : 'Stripe has not confirmed that the refund succeeded.',
+        }),
+  };
+  // A later reconciliation or key change must not be overwritten by this older
+  // in-flight response. Failure to persist leaves the durable claim unresolved.
   await deps.sql`
-    insert into sellbase.audit_log (store_id, actor_type, actor_id, action, entity, diff)
-    values (${storeId}, ${actor_type}, ${actor_id}, 'integration.live_check', 'integration',
-            ${deps.sql.json({ live_check_id: check.id, amount: event.amount, currency: event.currency } as never)})`;
+    update sellbase.integrations set config = config || ${deps.sql.json({ live_check: completed } as never)}
+     where store_id = ${storeId} and provider = 'stripe'
+       and config #>> '{live_check,id}' = ${prepared.id}
+       and config #>> '{live_check,provider_payment_id}' = ${prepared.provider_payment_id}
+       and config #>> '{live_check,refund_attempted_at}' = ${prepared.refund_attempted_at}
+       and config #>> '{live_check,status}' = 'refund_pending'`;
 }
