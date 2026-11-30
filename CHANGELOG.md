@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Edge API startup:** the API resolves its existing store lookup before serving requests, so the first database connection is initialized during module startup. A failed lookup remains uncached and normal requests can retry; uninitialized stores can still serve OpenAPI and CORS after the startup attempt settles. Redeploy the API function to apply this change; no migration is needed.
+
 - **Any agent:** `npx skills add jlgavel011/sellbase` installs the Sellbase skills (including `add-ecommerce`) in Cursor, Codex, Copilot, Gemini CLI and more.
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
