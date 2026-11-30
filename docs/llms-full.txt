@@ -279,6 +279,66 @@ Guías: [primeros pasos](docs/guides/getting-started.md), [cobrar de verdad con 
 [MIT](LICENSE)
 
 
+<!-- source: docs/guides/checkout-reservations.md -->
+
+# Checkout reservations and Stripe expiry
+
+[Español](reservas-checkout.md)
+
+Sellbase protects limited inventory by keeping a Stripe checkout's stock and booking slots until the provider confirms the session can no longer be paid. A timer or failed HTTP request is not enough to release a reservation.
+
+## Lifecycle
+
+| Situation                                                                                 | Result                                                                                                                                               |
+| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inventory target reaches 15 minutes; a booking checkout reaches 35 minutes                | Jobs retrieve the Stripe session and request expiry if it is still open.                                                                             |
+| Stripe confirms `expired`                                                                 | The session, stock reservations and held bookings are released together.                                                                             |
+| Verified `checkout.session.expired` or terminal asynchronous failure webhook              | Release immediately and idempotently. A card decline that allows retry is not a terminal event.                                                      |
+| Stripe reports `complete`, including an unpaid asynchronous payment                       | Keep the hold until the payment's terminal webhook. A completed session is not evidence that stock is free.                                          |
+| Paid webhook is delayed or duplicated                                                     | Keep stock reserved until the first verified paid event consumes it; later delivery cannot create another order or consume stock again.              |
+| Creation, expiry or retrieval times out; credentials are missing; Stripe returns an error | Keep stock reserved. Expiry jobs retry known open sessions; uncertain creation with no saved provider ID needs a webhook or operator reconciliation. |
+
+Stripe's configured Checkout expiry must be at least 30 minutes, while its expire API can close an open session sooner. Sellbase still requests at least 31 minutes when creating Stripe Checkout, then jobs explicitly cancel it at the local target. If jobs are delayed or unavailable, the item remains reserved until provider confirmation arrives. See [Stripe limited-inventory guidance](https://docs.stripe.com/payments/checkout/managing-limited-inventory) and the [expire API](https://docs.stripe.com/api/checkout/sessions/expire).
+
+Fulfillment and notification jobs run before provider reconciliation. Expiry operations have a five-second deadline and share a ten-second reconciliation budget per run, so a provider outage cannot stall order delivery. Unprocessed sessions retain their holds for the next run.
+
+`expires_at` returned by Sellbase is the cancellation target, not a promise that stock becomes available at that exact instant. The original provider session can never be used as a recovery link after confirmed expiry; start a new checkout and reserve stock again.
+
+## Upgrade an existing installation
+
+1. Back up the database and pause new checkout traffic during the upgrade. Review sessions that were already locally expired before this fix: migration 0010 cannot recover stock that a previous version already released.
+2. Run the normal `sellbase upgrade --dry-run`, review migration `0010_stripe_reservation_lifecycle.sql`, then run `sellbase upgrade` from the release containing it. Apply the database migration **before** the matching API, webhook and jobs bundles. Database guards also prevent an old API instance from releasing an uncertain Stripe checkout during rollout.
+3. Deploy all three functions together. Verify `sellbase doctor` reports schema `0010`, Stripe webhooks arrive, and the jobs schedule is configured. The SQL-only expiry schedule is safe to leave enabled; it does not attempt unverified Stripe releases. The jobs scheduler now wakes for due Stripe sessions even when the event outbox is empty.
+4. Before reopening checkout, reconcile any legacy locally expired Stripe session that may still be payable. Expire an open, unpaid session at Stripe. If it was paid, replay its verified webhook and inspect inventory/order exceptions before selling the same item again. Historical oversold or booking-conflict events remain visible; this migration cannot undo an earlier sale.
+5. In test mode, reserve the last unit, make the local deadline pass, and verify another buyer cannot purchase it until provider expiry is confirmed. Also delay the paid webhook and verify the unit stays reserved. Run the repository's pgTAP, integration, Playwright and clean-install acceptance gates before production deployment.
+
+Migration 0010 adds `provider_status`, `provider_checked_at` and `provider_last_error` to the existing RLS-protected checkout table. Replacement functions keep their private execution grants. It changes no catalog, prices, orders, manual-order flow, deposit totals or balance payments. Other payment adapters retain their current local expiry behavior; this guarantee currently applies to the built-in Stripe adapter.
+
+## Investigate a hold that remains reserved
+
+This read-only query shows open Stripe sessions beyond their local target:
+
+```sql
+select id, provider_session_id, provider_status, expires_at,
+       provider_checked_at, provider_last_error
+  from sellbase.checkout_sessions
+ where provider = 'stripe' and status = 'open' and expires_at < now()
+ order by expires_at;
+```
+
+For `provider_status = 'complete'`, check Stripe's payment outcome and resend the original signed completion, asynchronous success or asynchronous failure event as appropriate. Sellbase does not create orders from the browser return page or from the jobs poll. A pending asynchronous payment may outlive the Checkout page; its hold must outlive that page too.
+
+For a saved provider ID with `unknown` or `open`, restore the correct connected account, test/live mode and credentials, then run jobs again. Retrieval validates both Sellbase IDs in the Stripe session metadata. A 404, a disconnected account, a wrong key or an API timeout does not prove a session was never payable.
+
+For a **missing provider ID**, inspect Stripe request logs using the Sellbase checkout UUID/idempotency key and metadata. A timed-out create may have succeeded. A later signed expiry or payment event automatically records the missing ID and releases or consumes its hold. If the event is missing, identify and verify the existing Stripe session, attach its ID to that one open Sellbase row using a privileged database connection, then retry jobs or resend the signed payment event. Keep an audit record of the verified provider evidence. If Stripe confirms no session was created, reconcile that individual reservation with an operator; do not bulk-mark unknown sessions as failed or expired based on age or absence from a search.
+
+Do not replay an old create request as a lookup. Stripe can prune idempotency keys after 24 hours and a retry can create another session; see [Stripe idempotency](https://docs.stripe.com/api/idempotent_requests). Missing-ID creation failures that produce no webhook can hold inventory indefinitely until an operator resolves them. This deliberate limitation prevents ambiguous provider errors from reselling a scarce item.
+
+## Rollback
+
+Prefer a forward fix. Reverting the guards restores the original overselling risk. If rollback is necessary, stop checkout and jobs, reconcile payable sessions, then restore the previous function definitions before dropping the three columns. The migration header lists the source definitions; `scripts/acceptance.mjs` exercises that rollback fixture and upgrade path on a local test database. Never run the acceptance fixture against production.
+
+
 <!-- source: docs/guides/customize-admin.md -->
 
 # Customize the admin
@@ -348,12 +408,18 @@ Sellbase has no servers of its own. In production it runs in **your** Supabase p
 
 1. Create a project at [supabase.com](https://supabase.com/dashboard).
 2. From **Project Settings → API**, copy the project URL, the anon key and the service role key. From **Database → Connect**, copy the connection string (session pooler).
-3. Link your repo to it:
+3. Initialize the CLI configuration if it does not exist, then link your repo to it:
 
    ```bash
-   npx supabase login
-   npx supabase link --project-ref <your-project-ref>
+   npx supabase@2.118.0 init # skip if supabase/config.toml already exists
+   npx supabase@2.118.0 login
+   npx supabase@2.118.0 link --project-ref <your-project-ref>
    ```
+
+   The installer currently expects `supabase/config.toml` and Supabase CLI v2 behavior. Use the pinned CLI below for install and upgrade. [CLI v3 changes database targets and hosted confirmations](https://supabase.com/changelog/supabase-cli-v3), and [new projects use JSONC configuration](https://supabase.com/changelog/supabase-cli-config-jsonc-default); support for those changes is a separate follow-up.
+
+4. In **Authentication → URL Configuration**, set **Site URL** to your production site and add the exact admin URL to **Redirect URLs**, such as `https://example.com/admin` or `https://example.com/admin/` for the static admin. Use the same URL in `--admin-url` below, including its path and trailing slash. Follow [Supabase's redirect URL guide](https://supabase.com/docs/guides/auth/redirect-urls).
+5. Configure [Supabase Auth's custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) if needed for the owner invitation. Sellbase's Resend connection in Settings → Notifications handles store emails; it does not configure Auth's email sender.
 
 ## 2. Install Sellbase against it
 
@@ -361,6 +427,8 @@ Sellbase has no servers of its own. In production it runs in **your** Supabase p
 npx sellbase init --yes \
   --store-name "My store" --currency MXN --country MX \
   --owner-email you@yourstore.com \
+  --admin-url https://example.com/admin \
+  --supabase-cli "npx supabase@2.118.0" \
   --supabase-url https://<ref>.supabase.co \
   --anon-key <anon key> \
   --service-role-key <service role key> \
@@ -372,10 +440,14 @@ What `init` does:
 - **Migrations:** applies them with `supabase db push`.
 - **Edge Functions:** deploys `sellbase-api`, `sellbase-webhooks` and `sellbase-jobs`.
 - **Store and jobs:** creates the store and schedules the jobs (pg_cron, every minute).
-- **Owner:** emails the owner an invitation to set their password.
+- **Owner:** emails the owner a sign-in invitation that returns to `--admin-url`.
 - **Project files:** writes the public config (`.env.local`, or `sellbase/config.js` for sites without React) and the agent files.
 
 The service role key is used only during `init`. It is not written to any file.
+
+`--admin-url` is required when a hosted install uses `--owner-email`. It accepts a complete HTTPS URL; explicit HTTP loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) are also allowed for development. Do not include credentials, query parameters, fragments such as `#/`, or wildcard patterns. The installer validates the value before changing files or services, but you must configure its Supabase Auth allowlist yourself.
+
+Local setup creates an owner with a password and needs no admin URL. To prepare a hosted site before it is deployed, omit `--owner-email`, deploy the site, then rerun `init` with `--owner-email` and `--admin-url` to send the invitation. Make sure the admin page is reachable before opening the email link.
 
 ## 3. Deploy your site
 
@@ -400,7 +472,7 @@ Sign in at `/admin` and follow the **setup guide** on Home. Every step can also 
 
 ```bash
 npx sellbase doctor     # every check with the next step when something is missing
-npx sellbase upgrade    # new versions: dry run, backup, migrations, functions, components
+npx sellbase upgrade --supabase-cli "npx supabase@2.118.0" # migrations, functions, components
 ```
 
 The doctor fails if `SELLBASE_WEBHOOKS_ALLOW_PRIVATE` is on in a deployed project (it is only for the local stack).
@@ -409,6 +481,7 @@ The doctor fails if `SELLBASE_WEBHOOKS_ALLOW_PRIVATE` is on in a deployed projec
 
 ## Checklist before selling
 
+- [ ] Supabase Auth Site URL and exact admin redirect set; owner invitation reaches the deployed admin
 - [ ] Stripe live keys connected and the live check passed (Settings → Payments)
 - [ ] Resend connected with your domain; test email received
 - [ ] Store URL, contact email, shipping and taxes set
@@ -436,7 +509,7 @@ npx sellbase init --yes     # esquema, Edge Functions, tienda, token del agente,
 npx sellbase seed ropa      # opcional: catálogo de ejemplo (ropa, curso, consultorio, cafeteria)
 ```
 
-En local, `init` también crea al dueño de la tienda: el correo y la contraseña del admin quedan en `.env.sellbase` (`SELLBASE_ADMIN_EMAIL` y `SELLBASE_ADMIN_PASSWORD`). Entra a `/admin` con ellos. En un proyecto en la nube usa `--owner-email tu@correo.com` para recibir la invitación.
+En local, `init` también crea al dueño de la tienda: el correo y la contraseña del admin quedan en `.env.sellbase` (`SELLBASE_ADMIN_EMAIL` y `SELLBASE_ADMIN_PASSWORD`). Entra a `/admin` con ellos; no hace falta `--admin-url`. En un proyecto en la nube usa `--owner-email tu@correo.com --admin-url https://example.com/admin` para recibir la invitación. Agrega esa URL exacta a **Supabase Auth → URL Configuration → Redirect URLs** y configura el **Site URL** de producción antes de enviarla. Usa `/admin/` para el admin estático. La [guía de despliegue](deploy.md) incluye la configuración y la versión de Supabase CLI compatible.
 
 **Qué trae el admin:**
 
@@ -540,10 +613,12 @@ Want sample products to see it working? Run `npx sellbase seed cafeteria`. The o
 For a hosted Supabase project, pass its keys instead of starting the local stack:
 
 ```bash
-npx sellbase init --yes --supabase-url https://<project>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email you@example.com
+npx sellbase init --yes --supabase-url https://<project>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email you@example.com --admin-url https://example.com/admin --supabase-cli "npx supabase@2.118.0"
 ```
 
 The service role key is used only during `init`. It is never written to your frontend.
+
+Before inviting the hosted owner, add the exact `--admin-url` to **Supabase Auth → URL Configuration → Redirect URLs** and set the production **Site URL**. The URL must use HTTPS except for explicit loopback URLs during development. Local password-based setup needs no admin URL. See the [deploy guide](deploy.md) for Auth email configuration and Supabase CLI compatibility.
 
 ## 2. Wire the provider and the theme
 
@@ -687,6 +762,99 @@ cd my-store && npm install && npm run setup && npm run dev
 It is a complete Next.js 16 + Tailwind store with a Vercel deploy button: [examples/nextjs-store](https://github.com/jlgavel011/sellbase/tree/main/examples/nextjs-store). Using plain HTML, WordPress or Webflow instead of React? Use `--template html`, which uses the `<sellbase-*>` web components.
 
 
+<!-- source: docs/guides/physical-variants.md -->
+
+# Physical specifications for variants
+
+## English
+
+Each physical variant has its own weight (`weight_g`), dimensions (`length_cm`, `width_cm`, `height_cm`), shipping requirement (`requires_shipping`) and optional customs code (`hs_code`). The admin and `product_get` return those values per variant.
+
+Editing a product's title, price or inventory in the admin keeps its existing physical specifications. The Shipping card starts with the first variant's weight and shipping flag. Changing either shared control applies only that field to all variants; it preserves the other specifications. Reverting a control to its loaded value cancels that shared edit. Dimensions and customs codes are preserved even though the form does not expose controls for them.
+
+Existing variant combinations retain their specifications when options are edited. New combinations inherit the first template variant's specifications, and product duplication preserves each variant's specifications.
+
+For individual dimension, weight or customs-code changes, use `product_get` followed by `product_upsert` with the variant IDs. Keep the other variants in the request, since omitted variants are archived. Omit `physical` entirely to leave a variant's specifications unchanged. When supplying `physical`, include its weight, all three dimensions and shipping flag; `hs_code` behaves as follows:
+
+- A string sets or replaces the customs code.
+- `null` clears it.
+- An omitted code preserves the stored value on update and becomes null on creation.
+
+Upgrade both the API and admin with `sellbase upgrade` to receive this behavior. It cannot reconstruct values that an older editor already overwrote.
+
+## Español
+
+Cada variante física tiene su propio peso (`weight_g`), dimensiones (`length_cm`, `width_cm`, `height_cm`), indicador de envío (`requires_shipping`) y código aduanal opcional (`hs_code`). El admin y `product_get` devuelven estos datos por variante.
+
+Cambiar el título, precio o inventario desde el admin conserva las especificaciones físicas. La tarjeta Envío comienza con el peso y el indicador de envío de la primera variante. Modificar uno de esos controles compartidos aplica solo ese campo a todas las variantes y conserva los demás datos. Volver al valor inicial cancela esa modificación compartida. Las dimensiones y los códigos aduanales se conservan aunque no tengan controles en el formulario.
+
+Al editar las opciones, las combinaciones existentes conservan sus especificaciones. Las combinaciones nuevas heredan las de la primera variante usada como plantilla. Duplicar un producto conserva las especificaciones de cada variante.
+
+Para modificar una variante individual, consulta `product_get` y envía `product_upsert` con los IDs de las variantes. Incluye las demás variantes: las omitidas se archivan. Omitir `physical` conserva las especificaciones. Si envías `physical`, incluye el peso, las tres dimensiones y el indicador de envío; un `hs_code` de texto reemplaza el código, `null` lo borra y omitirlo conserva el código existente (o usa null al crear una variante).
+
+Actualiza la API y el admin con `sellbase upgrade`. La actualización no puede reconstruir valores que un editor anterior ya sobrescribió.
+
+
+<!-- source: docs/guides/reservas-checkout.md -->
+
+# Reservas de checkout y expiración de Stripe
+
+[English](checkout-reservations.md)
+
+Sellbase conserva el stock y los horarios de un checkout de Stripe hasta confirmar que el proveedor ya no puede cobrar esa sesión. Ni el reloj local ni un error HTTP prueban que se pueda liberar una reserva.
+
+## Ciclo de vida
+
+| Situación                                                                | Resultado                                                                                                                                      |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Se cumple el objetivo de 15 minutos de inventario o 35 minutos de citas  | Jobs consulta Stripe y solicita expirar la sesión si sigue abierta.                                                                            |
+| Stripe confirma `expired`                                                | Libera juntos la sesión, el inventario y las citas apartadas.                                                                                  |
+| Webhook verificado de expiración o fallo definitivo de un pago asíncrono | Libera una sola vez. Un rechazo de tarjeta que permite reintentar no es definitivo.                                                            |
+| Stripe responde `complete`, incluso con pago asíncrono pendiente         | Conserva la reserva hasta recibir el resultado definitivo del pago por webhook.                                                                |
+| El webhook de pago tarda o se repite                                     | Conserva la reserva hasta el primer evento verificado; los siguientes no duplican pedido ni consumo.                                           |
+| Fallan creación, consulta, expiración o credenciales                     | Conserva la reserva. Jobs reintenta sesiones abiertas con ID conocido; una creación incierta sin ID necesita un webhook o conciliación manual. |
+
+Stripe exige al menos 30 minutos para la expiración programada, pero permite expirar antes una sesión abierta mediante su API. Sellbase sigue solicitando al menos 31 minutos al crear Checkout y jobs cancela explícitamente al cumplir el objetivo local. Si jobs no corre, el stock sigue reservado hasta confirmar el resultado del proveedor. Fuentes: [inventario limitado](https://docs.stripe.com/payments/checkout/managing-limited-inventory) y [API de expiración](https://docs.stripe.com/api/checkout/sessions/expire).
+
+Jobs procesa entregas y notificaciones antes de conciliar Stripe. Cada operación de expiración tiene un límite de cinco segundos y la conciliación dispone de diez segundos por ejecución. Una caída del proveedor no bloquea la entrega de pedidos; las sesiones restantes conservan su hold para el siguiente intento.
+
+El `expires_at` de Sellbase indica cuándo solicitar la cancelación; no garantiza cuándo vuelve a estar disponible el artículo. Después de expirar, se debe iniciar otro checkout y reservar de nuevo; el enlace anterior no sirve para recuperar la compra.
+
+## Actualizar una instalación
+
+1. Respalda la base y pausa nuevos checkouts. Revisa las sesiones que ya estaban expiradas localmente antes de esta corrección: la migración no recupera stock que la versión anterior ya liberó.
+2. Ejecuta `sellbase upgrade --dry-run` con la versión que contiene la migración 0010, revisa el resultado y ejecuta `sellbase upgrade`. Aplica `0010_stripe_reservation_lifecycle.sql` **antes** de desplegar las funciones API, webhooks y jobs correspondientes. Las protecciones SQL también cubren instancias antiguas durante el despliegue.
+3. Despliega las tres funciones. Comprueba que `sellbase doctor` informa esquema `0010`, llegan webhooks de Stripe y está configurado el cron de jobs. El cron que solo ejecuta SQL puede seguir activo: no libera reservas Stripe sin confirmación. Jobs ahora se activa por sesiones Stripe vencidas aunque no haya eventos pendientes en el outbox.
+4. Antes de reabrir, concilia sesiones Stripe históricas expiradas localmente que aún puedan cobrarse. Expira en Stripe las abiertas sin pagar. Si ya se pagaron, reenvía su webhook firmado y revisa inventario y excepciones de pedidos. La migración no deshace ventas anteriores ni conflictos ya existentes.
+5. En modo de prueba, reserva la última unidad, adelanta su plazo local y comprueba que otro cliente no pueda comprarla hasta confirmar la expiración. Retrasa también el webhook de pago y verifica que conserva la reserva. Ejecuta pgTAP, integración, Playwright y aceptación de instalación limpia antes de producción.
+
+La migración añade `provider_status`, `provider_checked_at` y `provider_last_error` a la tabla existente, protegida por RLS. Las funciones reemplazadas conservan permisos privados. No cambia catálogo, precios, pedidos manuales, anticipos ni pagos de saldo. Los otros adaptadores conservan su expiración local: esta garantía se aplica al adaptador Stripe incluido.
+
+## Conciliar una reserva retenida
+
+Consulta de solo lectura:
+
+```sql
+select id, provider_session_id, provider_status, expires_at,
+       provider_checked_at, provider_last_error
+  from sellbase.checkout_sessions
+ where provider = 'stripe' and status = 'open' and expires_at < now()
+ order by expires_at;
+```
+
+Si `provider_status = 'complete'`, verifica el resultado del pago en Stripe y reenvía el evento firmado correspondiente: finalización, éxito asíncrono o fallo asíncrono. Ni jobs ni la página de regreso crean pedidos. Un pago pendiente puede durar más que la página de Checkout y conserva su hold.
+
+Si hay ID con estado `unknown` u `open`, restaura la cuenta, modo test/live y credenciales correctos y vuelve a ejecutar jobs. La consulta verifica los IDs de tienda y checkout en metadata. Un 404, una clave equivocada, una desconexión o un timeout no prueban que la sesión sea imposible de pagar.
+
+Si **falta el ID**, revisa el log de solicitudes de Stripe usando el UUID/idempotency key de Sellbase y su metadata. La creación pudo haber funcionado. Un webhook firmado posterior recupera el ID y consume o libera el hold. Si no llega, identifica y verifica la sesión existente, asocia su ID a esa única fila abierta usando una conexión privilegiada, y reintenta jobs o reenvía el evento de pago. Guarda evidencia del proveedor en el registro de auditoría. Si Stripe confirma que nunca creó una sesión, concilia esa reserva individual con un operador; no marques en masa sesiones desconocidas como fallidas o expiradas por su antigüedad o porque una búsqueda no las encontró.
+
+No repitas una creación antigua para averiguar si existe: Stripe puede eliminar las claves de idempotencia después de 24 horas y el reintento podría crear otra sesión ([documentación](https://docs.stripe.com/api/idempotent_requests)). Un fallo de creación sin ID ni webhook puede retener inventario indefinidamente hasta que un operador lo resuelva. Esta limitación evita revender una pieza escasa ante un resultado incierto.
+
+## Revertir
+
+Prefiere una corrección hacia adelante: quitar estas protecciones restaura el riesgo de sobreventa. Si es imprescindible revertir, detén checkout y jobs, concilia las sesiones y restaura las funciones previas antes de quitar las tres columnas. El encabezado de la migración lista sus fuentes y `scripts/acceptance.mjs` prueba esa reversión y actualización en una base local de pruebas. Nunca ejecutes ese fixture en producción.
+
+
 <!-- source: docs/guides/stripe-live.md -->
 
 # Cobrar de verdad con Stripe
@@ -812,10 +980,12 @@ npx sellbase init --yes
 Con un proyecto de Supabase en la nube, pasa sus llaves en lugar de levantar el stack local:
 
 ```bash
-npx sellbase init --yes --supabase-url https://<proyecto>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email tu@correo.com
+npx sellbase init --yes --supabase-url https://<proyecto>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email tu@correo.com --admin-url https://example.com/admin --supabase-cli "npx supabase@2.118.0"
 ```
 
 La service role key solo se usa durante `init` y nunca se escribe en tu frontend.
+
+Antes de invitar al dueño, agrega la URL exacta de `--admin-url` a **Supabase Auth → URL Configuration → Redirect URLs** y configura el **Site URL** de producción. La URL debe usar HTTPS, salvo las direcciones locales explícitas de desarrollo. En local se crea una contraseña y no hace falta `--admin-url`. La [guía de despliegue](deploy.md) incluye el correo de Auth y la versión de Supabase CLI compatible.
 
 ## 2. Conectar el provider y el tema
 
@@ -1128,7 +1298,7 @@ If the store charges VAT on shipping (the default in Mexico), leave `settings.ta
 - **One call per product**: `product_upsert` with the whole product. Prices in minor units (`price_amount: 34900` = $349.00). Every product needs ≥1 variant; use a single variant titled "Default" when there are no options.
 - **Publish** with `status: "active"`; drafts are invisible in the storefront.
 - **Options** (Talla, Color): `options: [{ name: "Talla", values: ["M", "L"] }]` and one variant per combination with `option_values: { "Talla": "M" }`.
-- **Physical**: `variants[].physical` (weight_g and dimensions) and `variants[].inventory.on_hand`. Stock with policy `deny` never oversells.
+- **Physical**: `variants[].physical` (weight_g, dimensions, requires_shipping and optional hs_code) and `variants[].inventory.on_hand`. Specifications belong to each variant: read them with `product_get` and preserve the other variants when updating. Omit `physical` to leave it unchanged. Within a supplied `physical`, an omitted `hs_code` preserves the existing code, a string replaces it and explicit `null` clears it. The admin preserves variant specifications during title/inventory edits; changing a shared shipping control applies only that field to all variants. Guide: `docs/guides/physical-variants.md`. Stock with policy `deny` never oversells.
 - **Digital**: create the product, then `product_file_upload` with the variant id and a local file path. Buyers get an expiring link by email.
 - **Images**: `media_add` with a URL or a local path; the first image is the one shown in listings.
 - **Updates**: send `id` (and each variant `id`) to update in place. Variants left out are archived, not deleted; orders keep their snapshots.
@@ -1265,7 +1435,9 @@ Never edit the Sellbase migrations (listed in `.sellbase/manifest.json`) or `sup
 
 Generated from the route contracts (`packages/core/src/api/contracts.ts`). Base URL: `<SUPABASE_URL>/functions/v1/sellbase-api/v1`. Full schemas: `GET /openapi.json`.
 
-Auth: public routes need no token; the rest need `Authorization: Bearer <staff session or sb_live_… token>` with the scope shown. Money is an integer in minor units. Errors have `code`, `message` and `hint`.
+Auth: public routes need no token. Staff sessions use `Authorization: Bearer <staff JWT>`; API tokens use `Authorization: Sellbase sb_live_…` with the scope shown. The SDK chooses the scheme automatically. Existing API tokens remain valid; no rotation is needed. The API retains legacy Bearer API-token support, but hosting gateways may reject that header before it reaches the API.
+
+Money is an integer in minor units. Errors have `code`, `message` and `hint`.
 
 ## storefront
 
@@ -1374,7 +1546,7 @@ Auth: public routes need no token; the rest need `Authorization: Bearer <staff s
 
 ## integrations
 
-- **GET /integrations** (scope: integrations:write): List integrations and their status.
+- **GET /integrations** (scope: integrations:write): List integrations and their status. Includes notification_sender, the server-resolved default email From header. Null or absent means the runtime does not report it; provider secrets are never included.
 - **POST /integrations/:provider/connect** (scope: integrations:write): Connect a provider with API keys (stored in Vault) or get a connect URL. Stripe: when the project has a public https URL and no webhook_secret is sent, the webhook endpoint is created in Stripe automatically and its secret stored in Vault. Locally, run `stripe listen --forward-to <webhooks URL>` and send its whsec_ as webhook_secret.
 - **POST /integrations/:provider/test** (scope: integrations:write): Test a provider connection and explain any error.
 - **POST /notifications/test** (scope: settings:write): Send a sample order email to check the email provider.

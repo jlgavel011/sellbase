@@ -61,10 +61,12 @@ npx sellbase init --yes
 Con un proyecto de Supabase en la nube, pasa sus llaves en lugar de levantar el stack local:
 
 ```bash
-npx sellbase init --yes --supabase-url https://<proyecto>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email tu@correo.com
+npx sellbase init --yes --supabase-url https://<proyecto>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email tu@correo.com --admin-url https://example.com/admin --supabase-cli "npx supabase@2.118.0"
 ```
 
 La service role key solo se usa durante `init` y nunca se escribe en tu frontend.
+
+Antes de invitar al dueño, agrega la URL exacta de `--admin-url` a **Supabase Auth → URL Configuration → Redirect URLs** y configura el **Site URL** de producción. La URL debe usar HTTPS, salvo las direcciones locales explícitas de desarrollo. En local se crea una contraseña y no hace falta `--admin-url`. La [guía de despliegue](deploy.md) incluye el correo de Auth y la versión de Supabase CLI compatible.
 
 ## 2. Conectar el provider y el tema
 

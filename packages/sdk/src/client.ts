@@ -1,4 +1,6 @@
 import {
+  API_TOKEN_AUTH_SCHEME,
+  BRAND,
   ERROR_CODES,
   routes,
   sellbaseError,
@@ -34,7 +36,7 @@ export interface SellbaseClientOptions {
   url: string;
   /** Supabase anon/publishable key; sent as `apikey` (never the service role key). */
   anonKey?: string;
-  /** Staff session JWT or sb_live_ API token for admin routes. Omit in the storefront. */
+  /** Raw staff JWT (Bearer) or sb_live_ API token (Sellbase scheme). Omit in the storefront. */
   token?: string | (() => string | null | Promise<string | null>);
   fetch?: typeof fetch;
 }
@@ -94,12 +96,17 @@ export function createClient(options: SellbaseClientOptions) {
       signal?: AbortSignal;
     };
     const url = base + buildPath(route, a.params) + buildQuery(a.query);
-    const token = typeof options.token === 'function' ? await options.token() : options.token;
+    const token = (
+      typeof options.token === 'function' ? await options.token() : options.token
+    )?.trim();
     const mutating = route.method !== 'GET';
     const headers: Record<string, string> = { accept: 'application/json' };
     if (a.body !== undefined) headers['content-type'] = 'application/json';
     if (options.anonKey) headers.apikey = options.anonKey;
-    if (token) headers.authorization = `Bearer ${token}`;
+    if (token) {
+      const scheme = token.startsWith(BRAND.tokenPrefix) ? API_TOKEN_AUTH_SCHEME : 'Bearer';
+      headers.authorization = `${scheme} ${token}`;
+    }
     if (mutating) headers['idempotency-key'] = a.idempotencyKey ?? crypto.randomUUID();
 
     const init: RequestInit = {

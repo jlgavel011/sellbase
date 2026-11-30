@@ -141,6 +141,7 @@ describe('manual orders', () => {
         type: 'order.balance_paid',
         provider_event_id: eventId,
         order_id: res.body.order.id,
+        provider_session_id: `cs_test_${res.body.order.id}`,
         provider_payment_id: `pi_${randomUUID()}`,
         amount: 9900,
         currency: 'MXN',

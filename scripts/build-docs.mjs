@@ -4,17 +4,19 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
-const { routeList, BRAND } = await import(join(root, 'packages/core/dist/index.js'));
+const { routeList, BRAND, API_TOKEN_AUTH_SCHEME } = await import(
+  pathToFileURL(join(root, 'packages/core/dist/index.js')).href
+);
 
-const read = (p) => readFile(join(root, p), 'utf8');
+const read = async (p) => (await readFile(join(root, p), 'utf8')).replace(/\r\n/g, '\n');
 
 // ── API reference from the route contracts ──────────────────────────────────
 const tags = [...new Set(routeList.map((r) => r.tag))];
-let api = `# ${BRAND.name} API reference\n\nGenerated from the route contracts (\`packages/core/src/api/contracts.ts\`). Base URL: \`<SUPABASE_URL>/functions/v1/${BRAND.slug}-api/v1\`. Full schemas: \`GET /openapi.json\`.\n\nAuth: public routes need no token; the rest need \`Authorization: Bearer <staff session or ${BRAND.tokenPrefix}… token>\` with the scope shown. Money is an integer in minor units. Errors have \`code\`, \`message\` and \`hint\`.\n`;
+let api = `# ${BRAND.name} API reference\n\nGenerated from the route contracts (\`packages/core/src/api/contracts.ts\`). Base URL: \`<SUPABASE_URL>/functions/v1/${BRAND.slug}-api/v1\`. Full schemas: \`GET /openapi.json\`.\n\nAuth: public routes need no token. Staff sessions use \`Authorization: Bearer <staff JWT>\`; API tokens use \`Authorization: ${API_TOKEN_AUTH_SCHEME} ${BRAND.tokenPrefix}…\` with the scope shown. The SDK chooses the scheme automatically. Existing API tokens remain valid; no rotation is needed. The API retains legacy Bearer API-token support, but hosting gateways may reject that header before it reaches the API.\n\nMoney is an integer in minor units. Errors have \`code\`, \`message\` and \`hint\`.\n`;
 for (const tag of tags) {
   api += `\n## ${tag}\n\n`;
   for (const r of routeList.filter((x) => x.tag === tag)) {
@@ -102,7 +104,7 @@ for (const [path, raw] of Object.entries(outputs)) {
   const content = path.endsWith('.txt')
     ? raw
     : await prettier.format(raw, { ...options, filepath: abs });
-  const current = existsSync(abs) ? await readFile(abs, 'utf8') : null;
+  const current = existsSync(abs) ? (await readFile(abs, 'utf8')).replace(/\r\n/g, '\n') : null;
   if (current === content) continue;
   if (check) stale.push(path);
   else {

@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { API_TOKEN_AUTH_SCHEME } from '@sellbase/core';
 
 /** Values from the repo .env written by scripts/seed-demo.mjs (demo token, Stripe test). */
 function repoEnv(): Record<string, string> {
@@ -35,7 +36,7 @@ export async function api<T = unknown>(
     method,
     headers: {
       'content-type': 'application/json',
-      ...(auth ? { authorization: `Bearer ${DEMO_TOKEN}` } : {}),
+      ...(auth ? { authorization: `${API_TOKEN_AUTH_SCHEME} ${DEMO_TOKEN}` } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { API_TOKEN_AUTH_SCHEME } from '@sellbase/core';
 import { STRIPE_CONNECTED } from './store-helpers';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -54,7 +55,10 @@ test('team invites, agent tokens with activity, and signed webhooks', async ({ p
   const api = `${process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'http://127.0.0.1:54321'}/functions/v1/sellbase-api/v1`;
   const created = await fetch(`${api}/products`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    headers: {
+      authorization: `${API_TOKEN_AUTH_SCHEME} ${token}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify({
       type: 'digital',
       title: `Producto IA ${tag}`,
@@ -71,7 +75,9 @@ test('team invites, agent tokens with activity, and signed webhooks', async ({ p
   await tokenRow.getByRole('button', { name: 'Revocar' }).click();
   await tokenRow.getByRole('button', { name: 'Sí, revocar' }).click();
   await expect(tokenRow).toContainText('Revocado');
-  const denied = await fetch(`${api}/products`, { headers: { authorization: `Bearer ${token}` } });
+  const denied = await fetch(`${api}/products`, {
+    headers: { authorization: `${API_TOKEN_AUTH_SCHEME} ${token}` },
+  });
   expect(denied.status).toBe(401);
 
   // Webhooks: a local receiver gets a signed test event.

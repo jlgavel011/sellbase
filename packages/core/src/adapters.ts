@@ -31,7 +31,7 @@ export interface CreateCheckoutInput {
   shipping_amount: number;
   success_url: string;
   cancel_url: string;
-  /** Session expiry; providers should not accept payment after it. */
+  /** Target hold expiry. Providers with a longer minimum must confirm cancellation. */
   expires_at: Date;
   locale?: string;
   /** Idempotency key forwarded to the provider. */
@@ -46,6 +46,17 @@ export type CreateCheckoutResult =
   | { mode: 'redirect'; provider_session_id: string; url: string }
   | { mode: 'embedded'; provider_session_id: string; client_secret: string };
 
+/** A completed session may still be awaiting an asynchronous payment or its webhook. */
+export type CheckoutProviderStatus = 'open' | 'complete' | 'expired';
+
+export interface ExpireCheckoutInput {
+  /** Caller budget; an abort is an unknown provider outcome, never proof of expiry. */
+  signal?: AbortSignal;
+  provider_session_id: string;
+  checkout_session_id: string;
+  store_id: string;
+}
+
 export interface ProviderEvent {
   id: string;
   type: string;
@@ -59,17 +70,24 @@ export type NormalizedPaymentEvent =
       type: 'checkout.paid';
       provider_event_id: string;
       checkout_session_id: string;
+      provider_session_id?: string;
       provider_payment_id: string;
       method: PaymentMethod;
       amount: number;
       currency: string;
       raw: unknown;
     }
-  | { type: 'checkout.expired'; provider_event_id: string; checkout_session_id: string }
+  | {
+      type: 'checkout.expired';
+      provider_event_id: string;
+      checkout_session_id: string;
+      provider_session_id?: string;
+    }
   | {
       type: 'order.balance_paid';
       provider_event_id: string;
       order_id: string;
+      provider_session_id: string;
       provider_payment_id: string;
       method: PaymentMethod;
       amount: number;
@@ -80,12 +98,14 @@ export type NormalizedPaymentEvent =
       type: 'checkout.pending';
       provider_event_id: string;
       checkout_session_id: string;
+      provider_session_id?: string;
       method: PaymentMethod;
     }
   | {
       type: 'payment.failed';
       provider_event_id: string;
       checkout_session_id: string;
+      provider_session_id?: string;
       reason: string;
     }
   | {
@@ -151,6 +171,11 @@ export interface PaymentsAdapter {
   id: string;
   supportedMethods(country: string, currency: string): PaymentMethod[];
   createCheckout(input: CreateCheckoutInput): Promise<CreateCheckoutResult>;
+  /**
+   * Confirm a session's state, expiring it if still open. Only `expired` authorizes
+   * releasing a hold. Errors (including 404s/timeouts) must never imply expiry.
+   */
+  expireCheckout?(input: ExpireCheckoutInput): Promise<CheckoutProviderStatus>;
   /** Throws if the signature is invalid. */
   verifyWebhook(req: Request, secret: string): Promise<ProviderEvent>;
   mapEvent(evt: ProviderEvent): NormalizedPaymentEvent | null;

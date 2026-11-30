@@ -61,10 +61,12 @@ Want sample products to see it working? Run `npx sellbase seed cafeteria`. The o
 For a hosted Supabase project, pass its keys instead of starting the local stack:
 
 ```bash
-npx sellbase init --yes --supabase-url https://<project>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email you@example.com
+npx sellbase init --yes --supabase-url https://<project>.supabase.co --anon-key … --service-role-key … --db-url … --owner-email you@example.com --admin-url https://example.com/admin --supabase-cli "npx supabase@2.118.0"
 ```
 
 The service role key is used only during `init`. It is never written to your frontend.
+
+Before inviting the hosted owner, add the exact `--admin-url` to **Supabase Auth → URL Configuration → Redirect URLs** and set the production **Site URL**. The URL must use HTTPS except for explicit loopback URLs during development. Local password-based setup needs no admin URL. See the [deploy guide](deploy.md) for Auth email configuration and Supabase CLI compatibility.
 
 ## 2. Wire the provider and the theme
 

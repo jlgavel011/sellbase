@@ -253,6 +253,7 @@ export const adminVariantView = variant.extend({
       width_cm: z.number(),
       height_cm: z.number(),
       requires_shipping: z.boolean(),
+      hs_code: z.string().max(20).nullable().optional(),
     })
     .nullable(),
   digital_assets: z.array(z.object({ id, file_name: z.string(), size_bytes: z.number().int() })),
@@ -1751,9 +1752,18 @@ export const routes = {
     method: 'GET',
     path: '/integrations',
     summary: 'List integrations and their status',
+    description:
+      'Includes notification_sender, the server-resolved default email From header. Null or absent means the runtime does not report it; provider secrets are never included.',
     tag: 'integrations',
     auth: staff('integrations:write'),
-    response: z.object({ data: z.array(integrationView) }),
+    response: z.object({
+      data: z.array(integrationView),
+      notification_sender: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Resolved default email From header; null or absent when unknown.'),
+    }),
   },
   integrationConnect: {
     id: 'integrationConnect',

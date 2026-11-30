@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { API_TOKEN_AUTH_SCHEME } from '@sellbase/core';
 import { STRIPE_CONNECTED } from './store-helpers';
 import { createOwner, SERVICE_KEY, signIn, SUPABASE_URL } from './admin-helpers';
 
@@ -102,7 +103,7 @@ test('order actions: ship with tracking and refund part of it through Stripe', a
     'http://127.0.0.1:54321/functions/v1/sellbase-api/v1/test-purchase',
     {
       headers: {
-        authorization: `Bearer ${env.SELLBASE_DEMO_TOKEN}`,
+        authorization: `${API_TOKEN_AUTH_SCHEME} ${env.SELLBASE_DEMO_TOKEN}`,
         'content-type': 'application/json',
       },
       data: { email: 'refund-e2e@example.com' },

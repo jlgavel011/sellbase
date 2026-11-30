@@ -100,7 +100,10 @@ describe('return page and webhook order', () => {
     const url = new URL(s.payments.created.at(-1)?.success_url ?? '');
     expect(url.searchParams.get('sellbase_checkout')).toBe(id);
     expect(url.searchParams.get('ref')).toBe('ads');
-    await sql`select sellbase.release_checkout_session(${id})`;
+    await sendWebhook(s, {
+      id: `evt_${randomUUID()}`,
+      data: { type: 'checkout.expired', checkout_session_id: id },
+    });
   });
 
   it('buyer returns before the webhook: pending, then paid once it arrives', async () => {
@@ -128,7 +131,7 @@ describe('return page and webhook order', () => {
 });
 
 describe('rejected payments', () => {
-  it('a failed payment creates no order and gives the stock back', async () => {
+  it('a terminal asynchronous payment failure creates no order and gives the stock back', async () => {
     const before = await stock();
     const { id } = await startCheckout(3);
     expect(await stock()).toMatchObject({ reserved: before.reserved + 3 });
@@ -139,7 +142,7 @@ describe('rejected payments', () => {
         type: 'payment.failed',
         provider_event_id: eventId,
         checkout_session_id: id,
-        reason: 'card_declined',
+        reason: 'async payment failed',
       },
     });
     expect(res.body.outcome).toBe('released');
@@ -154,7 +157,10 @@ describe('rejected payments', () => {
     await runJobs(s.deps, { storeId: s.storeId });
     expect(await stock()).toMatchObject({ reserved: before.reserved + 1 });
     expect((await status(id)).status).toBe('pending');
-    await sql`select sellbase.release_checkout_session(${id})`;
+    await sendWebhook(s, {
+      id: `evt_${randomUUID()}`,
+      data: { type: 'checkout.expired', checkout_session_id: id },
+    });
   });
 });
 
@@ -172,7 +178,7 @@ describe('expired sessions', () => {
     expect((await status(id)).status).toBe('expired');
   });
 
-  it('the scheduled job releases sessions past their expiry even without a webhook', async () => {
+  it('the scheduled job confirms provider expiry before releasing without a webhook', async () => {
     const before = await stock();
     const { id } = await startCheckout(2);
     await sql`update sellbase.checkout_sessions set expires_at = now() - interval '1 minute' where id = ${id}`;
@@ -181,7 +187,7 @@ describe('expired sessions', () => {
     expect((await status(id)).status).toBe('expired');
   });
 
-  it('a payment that lands after expiry still becomes an order (the buyer paid)', async () => {
+  it('preserves legacy late-payment recovery for previously released sessions', async () => {
     const { id, amount } = await startCheckout(1);
     const eventId = `evt_${randomUUID()}`;
     await sendWebhook(s, {

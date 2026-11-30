@@ -120,6 +120,7 @@ function AuthFrame({ children }: { children: ReactNode }) {
 
 export function Login() {
   const { supabase, t } = useAdmin();
+  const { absolute } = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -138,9 +139,12 @@ export function Login() {
   async function magicLink() {
     if (!email) return;
     setBusy(true);
+    // A single allowed landing URL works from every admin page and both routing modes.
+    const redirectTo = new URL(absolute('/'));
+    redirectTo.hash = '';
     const { error: err } = await supabase.auth.signInWithOtp({
       email,
-      options: { emailRedirectTo: window.location.href, shouldCreateUser: false },
+      options: { emailRedirectTo: redirectTo.href, shouldCreateUser: false },
     });
     setBusy(false);
     if (err) setError(err.message);

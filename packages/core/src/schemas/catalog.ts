@@ -15,7 +15,8 @@ export const physicalSpecs = z.object({
   width_cm: z.number().nonnegative(),
   height_cm: z.number().nonnegative(),
   requires_shipping: z.boolean().default(true),
-  hs_code: z.string().max(20).nullable().default(null),
+  // Omitted on update preserves an existing customs code; explicit null clears it.
+  hs_code: z.string().max(20).nullable().optional(),
 });
 
 export const digitalAsset = z.object({

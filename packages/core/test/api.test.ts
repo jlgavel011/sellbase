@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildOpenApi, routeList, routes } from '../src/index.js';
+import { adminVariantView, buildOpenApi, routeList, routes } from '../src/index.js';
 
 describe('route contracts', () => {
   it('have unique ids and unique method+path pairs', () => {
@@ -35,6 +35,23 @@ describe('route contracts', () => {
     ).toBe('a@b.com');
     expect(body.safeParse({ cart_token: 'short', email: 'a@b.com' }).success).toBe(false);
   });
+
+  it('keeps customs codes in admin responses and accepts older responses without them', () => {
+    const physical = {
+      weight_g: 120,
+      length_cm: 10,
+      width_cm: 8,
+      height_cm: 3,
+      requires_shipping: true,
+      hs_code: '6505.00',
+    };
+    expect(adminVariantView.shape.physical.parse(physical)).toEqual(physical);
+    expect(
+      adminVariantView.shape.physical.parse({ ...physical, hs_code: null })?.hs_code,
+    ).toBeNull();
+    const older = Object.fromEntries(Object.entries(physical).filter(([key]) => key !== 'hs_code'));
+    expect(adminVariantView.shape.physical.parse(older)).not.toHaveProperty('hs_code');
+  });
 });
 
 describe('buildOpenApi', () => {
@@ -47,6 +64,7 @@ describe('buildOpenApi', () => {
         { operationId: string; parameters: { name: string; in: string }[]; security: unknown[] }
       >
     >;
+    components: { securitySchemes: Record<string, Record<string, unknown>> };
   };
 
   it('emits OpenAPI 3.1 with every route', () => {
@@ -66,7 +84,30 @@ describe('buildOpenApi', () => {
 
   it('marks public and scoped operations', () => {
     expect(doc.paths['/storefront/checkout']?.post?.security).toEqual([]);
-    expect(doc.paths['/products']?.post?.security).toEqual([{ bearerAuth: ['catalog:write'] }]);
+    expect(doc.paths['/products']?.post?.security).toEqual([
+      { bearerAuth: ['catalog:write'] },
+      { sellbaseToken: ['catalog:write'] },
+    ]);
+    expect(doc.paths['/doctor']?.get?.security).toEqual([
+      { bearerAuth: [] },
+      { sellbaseToken: [] },
+    ]);
+  });
+
+  it('documents staff JWTs and the full API-token Authorization value separately', () => {
+    expect(doc.components.securitySchemes.bearerAuth).toMatchObject({
+      type: 'http',
+      scheme: 'bearer',
+      bearerFormat: 'JWT',
+    });
+    expect(doc.components.securitySchemes.sellbaseToken).toMatchObject({
+      type: 'apiKey',
+      in: 'header',
+      name: 'Authorization',
+    });
+    expect(doc.components.securitySchemes.sellbaseToken?.description).toContain(
+      'Sellbase sb_live_',
+    );
   });
 
   it('is serializable JSON', () => {

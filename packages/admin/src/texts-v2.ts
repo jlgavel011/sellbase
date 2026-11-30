@@ -186,6 +186,8 @@ export const esV2 = {
     shipping: 'Envío',
     physical: 'Es un producto físico que se envía',
     weight: 'Peso',
+    sharedShippingHint:
+      'Los valores iniciales vienen de la primera variante. Cambiar un campo actualiza ese campo en todas las variantes.',
     variants: 'Variantes',
     addOptions: 'Agregar opciones como talla o color',
     optionName: 'Nombre de la opción',
@@ -451,6 +453,11 @@ export const esV2 = {
   },
   notificationSettings: {
     provider: 'Proveedor de correo',
+    checkingConnection: 'Comprobando la conexión del proveedor de correo…',
+    statusUnknown: 'Estado de conexión desconocido',
+    loadError: 'No se pudieron cargar los ajustes de correo. Reintenta para comprobar la conexión.',
+    refreshError:
+      'No se pudieron actualizar los ajustes de correo. Se muestra el último estado de conexión conocido.',
     connected: 'Resend conectado',
     notConnected: 'Sin conectar',
     notConnectedHint:
@@ -467,6 +474,7 @@ export const esV2 = {
     sender: 'Remitente',
     senderHint: (from: string) =>
       `Se envía como “${from}”. Cámbialo con la variable SELLBASE_EMAIL_FROM.`,
+    senderUnknown: 'El remitente se configura en el servidor; este servidor no lo informa.',
     automatic: 'Correos automáticos',
     automaticHint: 'Se envían solos con tu logo y color.',
     templates: {
@@ -687,6 +695,8 @@ export const enV2: TextsV2 = {
     shipping: 'Shipping',
     physical: 'This is a physical product that ships',
     weight: 'Weight',
+    sharedShippingHint:
+      'Initial values come from the first variant. Changing a field updates that field for all variants.',
     variants: 'Variants',
     addOptions: 'Add options like size or color',
     optionName: 'Option name',
@@ -944,6 +954,10 @@ export const enV2: TextsV2 = {
   },
   notificationSettings: {
     provider: 'Email provider',
+    checkingConnection: 'Checking the email provider connection…',
+    statusUnknown: 'Connection status unknown',
+    loadError: 'Could not load email settings. Retry to check the connection.',
+    refreshError: 'Could not refresh email settings. Showing the last known connection status.',
     connected: 'Resend connected',
     notConnected: 'Not connected',
     notConnectedHint:
@@ -958,6 +972,7 @@ export const enV2: TextsV2 = {
     testLogged: 'Resend is not connected: the test email was only written to the server log.',
     sender: 'Sender',
     senderHint: (from: string) => `Sent as “${from}”. Change it with SELLBASE_EMAIL_FROM.`,
+    senderUnknown: 'The sender is configured on the server; this server does not report it.',
     automatic: 'Automatic emails',
     automaticHint: 'Sent automatically with your logo and color.',
     templates: {

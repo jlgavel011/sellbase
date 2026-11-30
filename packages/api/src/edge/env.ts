@@ -16,17 +16,20 @@ function env(name: string): string {
  * Builds production dependencies inside a Supabase Edge Function. Adapter factories are
  * provided by the caller so this file stays free of provider SDKs.
  */
-export function edgeDeps(adapters: {
-  payments: (secrets: Record<string, string>) => PaymentsAdapter;
-  shipping: (config: Record<string, unknown>) => ShippingAdapter;
-  notify: (secrets: Record<string, string> | null, from: string) => NotifyAdapter;
-}): Deps {
+export function edgeDeps(
+  adapters: {
+    payments: (secrets: Record<string, string>) => PaymentsAdapter;
+    shipping: (config: Record<string, unknown>) => ShippingAdapter;
+    notify: (secrets: Record<string, string> | null, from: string) => NotifyAdapter;
+  },
+  options: { applicationName?: string } = {},
+): Deps {
   const url = env('SUPABASE_URL');
   const serviceKey = env('SUPABASE_SERVICE_ROLE_KEY');
   // Local stack only: the default DB host (supabase_db_<project>) has underscores, which
   // Deno's resolver rejects. config.toml points SELLBASE_DB_HOST at a valid alias.
   const host = Deno.env.get('SELLBASE_DB_HOST');
-  const sql = createSql(env('SUPABASE_DB_URL'), { max: 3, ...(host ? { host } : {}) });
+  const sql = createSql(env('SUPABASE_DB_URL'), { max: 3, ...options, ...(host ? { host } : {}) });
   const supabase = createClient(url, serviceKey, { auth: { persistSession: false } });
   const publicUrl = Deno.env.get('SELLBASE_PUBLIC_URL') ?? url;
   let storeId: string | null = null;
@@ -36,6 +39,15 @@ export function edgeDeps(adapters: {
       { secret: string | null }[]
     >`select sellbase.get_integration_secret(${id}, ${provider}) as secret`;
     return row?.secret ? (JSON.parse(row.secret) as Record<string, string>) : null;
+  };
+
+  const notificationSender = async (id: string) => {
+    const [row] = await sql<{ name: string; contact_email: string | null }[]>`
+      select name, contact_email::text from sellbase.stores where id = ${id}`;
+    return (
+      Deno.env.get('SELLBASE_EMAIL_FROM') ??
+      `${row?.name ?? 'Store'} <${row?.contact_email ?? 'orders@example.com'}>`
+    );
   };
 
   return {
@@ -68,12 +80,9 @@ export function edgeDeps(adapters: {
         select settings from sellbase.stores where id = ${id}`;
       return adapters.shipping(row?.settings.shipping ?? {});
     },
+    notificationSender,
     notify: async (id) => {
-      const [row] = await sql<{ name: string; contact_email: string | null }[]>`
-        select name, contact_email::text from sellbase.stores where id = ${id}`;
-      const from =
-        Deno.env.get('SELLBASE_EMAIL_FROM') ??
-        `${row?.name ?? 'Store'} <${row?.contact_email ?? 'orders@example.com'}>`;
+      const from = await notificationSender(id);
       return adapters.notify(await secrets(id, 'resend'), from);
     },
     storage: {

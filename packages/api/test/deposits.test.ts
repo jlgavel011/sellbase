@@ -173,6 +173,7 @@ describe('deposits', () => {
     const paid = {
       type: 'order.balance_paid',
       order_id: orderId,
+      provider_session_id: `cs_test_${orderId}`,
       provider_payment_id: `pi_balance_${crypto.randomUUID()}`,
       amount: 60000,
     };

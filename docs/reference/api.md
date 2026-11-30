@@ -2,7 +2,9 @@
 
 Generated from the route contracts (`packages/core/src/api/contracts.ts`). Base URL: `<SUPABASE_URL>/functions/v1/sellbase-api/v1`. Full schemas: `GET /openapi.json`.
 
-Auth: public routes need no token; the rest need `Authorization: Bearer <staff session or sb_live_… token>` with the scope shown. Money is an integer in minor units. Errors have `code`, `message` and `hint`.
+Auth: public routes need no token. Staff sessions use `Authorization: Bearer <staff JWT>`; API tokens use `Authorization: Sellbase sb_live_…` with the scope shown. The SDK chooses the scheme automatically. Existing API tokens remain valid; no rotation is needed. The API retains legacy Bearer API-token support, but hosting gateways may reject that header before it reaches the API.
+
+Money is an integer in minor units. Errors have `code`, `message` and `hint`.
 
 ## storefront
 
@@ -111,7 +113,7 @@ Auth: public routes need no token; the rest need `Authorization: Bearer <staff s
 
 ## integrations
 
-- **GET /integrations** (scope: integrations:write): List integrations and their status.
+- **GET /integrations** (scope: integrations:write): List integrations and their status. Includes notification_sender, the server-resolved default email From header. Null or absent means the runtime does not report it; provider secrets are never included.
 - **POST /integrations/:provider/connect** (scope: integrations:write): Connect a provider with API keys (stored in Vault) or get a connect URL. Stripe: when the project has a public https URL and no webhook_secret is sent, the webhook endpoint is created in Stripe automatically and its secret stored in Vault. Locally, run `stripe listen --forward-to <webhooks URL>` and send its whsec_ as webhook_secret.
 - **POST /integrations/:provider/test** (scope: integrations:write): Test a provider connection and explain any error.
 - **POST /notifications/test** (scope: settings:write): Send a sample order email to check the email provider.

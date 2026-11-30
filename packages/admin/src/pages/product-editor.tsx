@@ -59,6 +59,7 @@ interface VariantRow {
   tracked: boolean;
   quantity: string;
   continueSelling: boolean;
+  physical: AdminProduct['variants'][number]['physical'];
   files: { id: string; file_name: string }[];
 }
 
@@ -81,7 +82,6 @@ interface FormState {
   variants: VariantRow[];
   requiresShipping: boolean;
   weight: string;
-  dims: { length_cm: number; width_cm: number; height_cm: number };
   service: ServiceForm;
   resourceIds: string[];
 }
@@ -106,10 +106,11 @@ const emptyVariant = (): VariantRow => ({
   tracked: true,
   quantity: '0',
   continueSelling: false,
+  physical: null,
   files: [],
 });
 
-const emptyForm = (): FormState => ({
+export const emptyForm = (): FormState => ({
   title: '',
   description: '',
   status: 'draft',
@@ -123,7 +124,6 @@ const emptyForm = (): FormState => ({
   variants: [emptyVariant()],
   requiresShipping: true,
   weight: '',
-  dims: { length_cm: 0, width_cm: 0, height_cm: 0 },
   service: emptyService(),
   resourceIds: [],
 });
@@ -146,7 +146,7 @@ function combinations(options: Option[]): Record<string, string>[] {
 }
 
 /** Rebuilds the variant rows for new options, keeping what was typed for combos that remain. */
-function regenerate(options: Option[], previous: VariantRow[]): VariantRow[] {
+export function regenerate(options: Option[], previous: VariantRow[]): VariantRow[] {
   const usable = options.filter((o) => o.name.trim() && o.values.length > 0);
   const template = previous[0] ?? emptyVariant();
   if (usable.length === 0) {
@@ -167,11 +167,12 @@ function regenerate(options: Option[], previous: VariantRow[]): VariantRow[] {
           compareAt: template.compareAt,
           tracked: template.tracked,
           continueSelling: template.continueSelling,
+          physical: template.physical ? { ...template.physical } : null,
         };
   });
 }
 
-function fromProduct(p: AdminProduct): FormState {
+export function fromProduct(p: AdminProduct): FormState {
   const live = p.variants.filter((v) => v.status !== 'archived');
   let options: Option[] = [];
   for (const v of live) {
@@ -209,15 +210,11 @@ function fromProduct(p: AdminProduct): FormState {
       tracked: Boolean(v.inventory),
       quantity: v.inventory ? String(v.inventory.on_hand) : '0',
       continueSelling: v.inventory?.policy === 'continue',
+      physical: v.physical ? { ...v.physical } : null,
       files: v.digital_assets.map((a) => ({ id: a.id, file_name: a.file_name })),
     })),
     requiresShipping: first?.physical?.requires_shipping ?? true,
     weight: first?.physical ? String(first.physical.weight_g) : '',
-    dims: {
-      length_cm: first?.physical?.length_cm ?? 0,
-      width_cm: first?.physical?.width_cm ?? 0,
-      height_cm: first?.physical?.height_cm ?? 0,
-    },
     service: s
       ? {
           duration: String(s.duration_min),
@@ -248,11 +245,11 @@ const moneyOk = (value: string) => /^\d+([.,]\d{1,2})?$/.test(value.trim());
 const toMinor = (value: string, currency: string) =>
   toMinorUnits(value.trim().replace(',', '.'), currency);
 
-function buildBody(
+export function buildBody(
   form: FormState,
   id: string | undefined,
   currency: string,
-  originalSlug: string,
+  initial: FormState,
 ) {
   const usable = form.options.filter((o) => o.name.trim() && o.values.length > 0);
   const s = form.service;
@@ -265,7 +262,7 @@ function buildBody(
     tags: form.tags,
     collection_ids: form.collectionIds,
     seo: { title: form.seoTitle, description: form.seoDescription },
-    ...(form.slug && form.slug !== originalSlug ? { slug: form.slug } : {}),
+    ...(form.slug && form.slug !== initial.slug ? { slug: form.slug } : {}),
     options: usable,
     variants: form.variants.map((v) => ({
       ...(v.id ? { id: v.id } : {}),
@@ -285,10 +282,22 @@ function buildBody(
       ...(form.type === 'physical'
         ? {
             physical: {
-              weight_g: Number(form.weight || 0),
-              ...form.dims,
-              requires_shipping: form.requiresShipping,
-              hs_code: null,
+              ...(v.physical ?? {
+                weight_g: Number(form.weight || 0),
+                length_cm: 0,
+                width_cm: 0,
+                height_cm: 0,
+                requires_shipping: form.requiresShipping,
+                hs_code: null,
+              }),
+              // Shared controls change only the field the owner edited. Untouched
+              // specifications belong to each variant, including fields without a UI.
+              ...(Number(form.weight || 0) !== Number(initial.weight || 0)
+                ? { weight_g: Number(form.weight || 0) }
+                : {}),
+              ...(form.requiresShipping !== initial.requiresShipping
+                ? { requires_shipping: form.requiresShipping }
+                : {}),
             },
           }
         : {}),
@@ -361,9 +370,7 @@ export function ProductFormPage({ id }: { id?: string }) {
 
   const save = useMutation({
     mutationFn: async () => {
-      const product = await sellbase.admin.products.upsert(
-        buildBody(form, id, currency, initial.slug),
-      );
+      const product = await sellbase.admin.products.upsert(buildBody(form, id, currency, initial));
       // New products: upload what was dropped before the product existed, in order.
       let latest = product;
       for (const img of pending) {
@@ -448,7 +455,7 @@ export function ProductFormPage({ id }: { id?: string }) {
           { ...form, variants: form.variants.map(({ id: _id, ...v }) => ({ ...v, sku: '' })) },
           undefined,
           currency,
-          '',
+          { ...initial, slug: '' },
         ),
         title: `${form.title} (copia)`,
         status: 'draft',
@@ -622,6 +629,11 @@ export function ProductFormPage({ id }: { id?: string }) {
           {form.type === 'physical' && (
             <Card title={t.editor.shipping}>
               <div className="sb:flex sb:flex-col sb:gap-3">
+                {form.variants.length > 1 && (
+                  <p className="sb:text-xs sb:text-[var(--sba-text-subdued)]">
+                    {t.editor.sharedShippingHint}
+                  </p>
+                )}
                 <Checkbox
                   label={t.editor.physical}
                   checked={form.requiresShipping}

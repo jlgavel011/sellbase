@@ -1,7 +1,10 @@
 import { logNotify, manualShipping } from '@sellbase/adapters';
 import {
+  API_TOKEN_AUTH_SCHEME,
+  BRAND,
   DEFAULT_AGENT_SCOPES,
   type ApiScope,
+  type CheckoutProviderStatus,
   type NormalizedPaymentEvent,
   type NotifyMessage,
   type PaymentsAdapter,
@@ -27,11 +30,14 @@ export function fakePayments() {
     lines: { title: string; total_amount: number }[];
     success_url: string;
   }[] = [];
+  const states = new Map<string, CheckoutProviderStatus>();
+  const expired: string[] = [];
   const refunds: { provider_payment_id: string; amount: number; idempotency_key: string }[] = [];
   const adapter: PaymentsAdapter = {
     id: 'stripe',
     supportedMethods: () => ['card'],
     async createCheckout(input) {
+      if (input.checkout_session_id) states.set(input.checkout_session_id, 'open');
       created.push({
         checkout_session_id: input.checkout_session_id,
         ...(input.order_id ? { order_id: input.order_id } : {}),
@@ -45,12 +51,24 @@ export function fakePayments() {
         url: `https://pay.test/${input.checkout_session_id ?? input.order_id}`,
       };
     },
+    async expireCheckout(input) {
+      expired.push(input.checkout_session_id);
+      const status = states.get(input.checkout_session_id);
+      if (!status) throw new Error('Unknown provider session');
+      if (status === 'open') states.set(input.checkout_session_id, 'expired');
+      return states.get(input.checkout_session_id) ?? 'open';
+    },
     async verifyWebhook(req, secret) {
       if (req.headers.get('x-test-signature') !== secret) throw new Error('bad signature');
       return (await req.json()) as { id: string; type: string; data: unknown };
     },
     mapEvent(evt) {
-      return (evt.data ?? null) as NormalizedPaymentEvent | null;
+      const event = (evt.data ?? null) as NormalizedPaymentEvent | null;
+      if (!event || !('checkout_session_id' in event)) return event;
+      return {
+        ...event,
+        provider_session_id: event.provider_session_id ?? `cs_test_${event.checkout_session_id}`,
+      };
     },
     async sandboxCharge(input) {
       return {
@@ -72,7 +90,7 @@ export function fakePayments() {
       return { ok: true, message: 'fake ok' };
     },
   };
-  return { adapter, created, refunds };
+  return { adapter, created, refunds, states, expired };
 }
 
 export interface TestStore {
@@ -191,7 +209,10 @@ export async function createTestStore(
     request: async (method, path, init = {}) => {
       const headers: Record<string, string> = { ...(init.headers ?? {}) };
       if (init.body !== undefined) headers['content-type'] = 'application/json';
-      if (init.token) headers.authorization = `Bearer ${init.token}`;
+      if (init.token) {
+        const scheme = init.token.startsWith(BRAND.tokenPrefix) ? API_TOKEN_AUTH_SCHEME : 'Bearer';
+        headers.authorization = `${scheme} ${init.token}`;
+      }
       const res = await api.request(`/sellbase-api/v1${path}`, {
         method,
         headers,
@@ -224,7 +245,12 @@ export async function sendWebhook(
 ) {
   const res = await store.webhooks.request('/sellbase-webhooks/stripe', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-test-signature': signature },
+    // Satisfy the Stripe route's header preflight; the fake adapter verifies x-test-signature.
+    headers: {
+      'content-type': 'application/json',
+      'stripe-signature': 'fake-provider-fixture',
+      'x-test-signature': signature,
+    },
     body: JSON.stringify({ id: event.id, type: 'test', data: event.data }),
   });
   return { status: res.status, body: (await res.json()) as any };

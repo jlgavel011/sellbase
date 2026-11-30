@@ -275,17 +275,31 @@ try {
   say('next build of the user project…');
   sh('pnpm', ['build'], app, { quiet: true });
 
-  // 7. Upgrade from an older install: the 0009 migration and two components are "old".
+  // 7. Upgrade from an older install: the 0010 migration and two components are "old".
   say('Simulating an older install for `sellbase upgrade`…');
   const dbUrl = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
   const db = (query) => sh('psql', [dbUrl, '-Atc', query], app, { quiet: true }).toString().trim();
-  // Documented rollback of 0009 (see the migration header).
-  db(`drop trigger orders_copy_checkout_consents on sellbase.orders;
-      drop function sellbase.copy_checkout_consents();
-      drop index sellbase.checkout_sessions_abandoned;
-      alter table sellbase.checkout_sessions drop column consents, drop column recovery_sent_at;
-      delete from sellbase.schema_version where version = '0009';
-      delete from supabase_migrations.schema_migrations where version = '0009';`);
+  // Restore the pre-0010 functions before dropping its columns (documented rollback).
+  const previousFunction = (file, name) => {
+    const source = readFileSync(join(repo, 'supabase/migrations', file), 'utf8');
+    const functionAt = source.indexOf(`function sellbase.${name}(`);
+    const start = source.lastIndexOf('\ncreate ', functionAt) + 1;
+    const end = source.indexOf('\n$$;', functionAt) + 4;
+    if (functionAt < 0 || end < 4) throw new Error(`Missing previous function ${name}`);
+    return source.slice(start, end).replace(/^create function/, 'create or replace function');
+  };
+  db(
+    [
+      previousFunction('0004_services.sql', 'release_checkout_session'),
+      previousFunction('0001_init.sql', 'release_expired_checkouts'),
+      previousFunction('0004_services.sql', 'hold_booking'),
+      previousFunction('0003_jobs_schedule.sql', 'invoke_jobs'),
+    ].join('\n'),
+  );
+  db(`alter table sellbase.checkout_sessions
+        drop column provider_status, drop column provider_checked_at, drop column provider_last_error;
+      delete from sellbase.schema_version where version = '0010';
+      delete from supabase_migrations.schema_migrations where version = '0010';`);
   const manifestPath = join(app, '.sellbase/manifest.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const sha = (t) => createHash('sha256').update(t).digest('hex');
@@ -315,22 +329,22 @@ try {
     ).toString();
   const dry = cli(['upgrade', '--dry-run', '--skip-install']);
   for (const expected of [
-    '0009_admin_v2.sql',
+    '0010_stripe_reservation_lifecycle.sql',
     'applies cleanly',
     `Update ${card}`,
     `Edited ${checkout}`,
   ])
     if (!dry.includes(expected))
       throw new Error(`upgrade --dry-run did not report: ${expected}\n${dry}`);
-  if (db('select max(version) from sellbase.schema_version') !== '0008')
+  if (db('select max(version) from sellbase.schema_version') !== '0009')
     throw new Error('the dry run changed the database');
   say(
     'upgrade --dry-run: 1 pending migration (applies cleanly), 1 update, 1 diff; database untouched',
   );
 
   cli(['upgrade', '--skip-install']);
-  if (db('select max(version) from sellbase.schema_version') !== '0009')
-    throw new Error('upgrade did not apply 0009');
+  if (db('select max(version) from sellbase.schema_version') !== '0010')
+    throw new Error('upgrade did not apply 0010');
   if (readFileSync(join(app, card), 'utf8') === oldCard) throw new Error(`${card} was not updated`);
   if (readFileSync(join(app, checkout), 'utf8') !== edited)
     throw new Error(`${checkout} was overwritten`);

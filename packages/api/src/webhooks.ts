@@ -4,11 +4,14 @@ import type { Deps } from './deps.js';
 import { fromDbError } from './errors.js';
 import { kickJobs } from './jobs.js';
 import { completeLiveCheck } from './stripe-live.js';
+import { recordCheckoutProviderState } from './checkout-lifecycle.js';
+import { recordIssuedOrderPayment } from './order-payment-links.js';
 
 /**
  * Payment provider webhooks (SPEC §8 step 3). Signature first, then the event id is
  * recorded in `processed_webhooks` in the same transaction as its effect, so duplicates
- * and retries are no-ops and a crash never leaves half an order.
+ * and retries are no-ops and a crash never leaves half an order. Live-check receipts
+ * mark delivery; their separate durable refund claim controls provider I/O and retries.
  */
 export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
   const app = new Hono().basePath(basePath);
@@ -16,6 +19,15 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
   app.post('/:provider', async (c) => {
     const provider = c.req.param('provider');
     try {
+      // An absent Stripe signature cannot authenticate; reject it before any store or secret lookup.
+      // A present header still requires the adapter's full raw-body signature verification below.
+      if (provider === 'stripe' && !c.req.raw.headers.get('stripe-signature')?.trim()) {
+        throw sellbaseError(
+          'UNAUTHORIZED',
+          'Invalid webhook signature.',
+          'Check that the webhook_secret matches the one in the provider dashboard.',
+        );
+      }
       const storeId = await deps.storeId();
       const adapter = await deps.payments(storeId);
       const secrets = await deps.secrets(storeId, provider);
@@ -46,6 +58,25 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
              set config = config || ${tx.json({ last_webhook_at: deps.now().toISOString(), ...(event.livemode !== undefined ? { last_webhook_livemode: event.livemode } : {}) } as never)}
            where store_id = ${storeId} and provider = ${provider}`;
         if (!normalized) return 'ignored';
+        if ('checkout_session_id' in normalized) {
+          await recordCheckoutProviderState(tx, {
+            storeId,
+            provider,
+            checkout_session_id: normalized.checkout_session_id,
+            ...(normalized.provider_session_id
+              ? { provider_session_id: normalized.provider_session_id }
+              : {}),
+            ...(normalized.type === 'checkout.paid'
+              ? { payment: { amount: normalized.amount, currency: normalized.currency } }
+              : {}),
+            status:
+              normalized.type === 'checkout.expired'
+                ? 'expired'
+                : normalized.type === 'payment.failed'
+                  ? 'failed'
+                  : 'complete',
+          });
+        }
         switch (normalized.type) {
           case 'checkout.paid':
             await tx`select sellbase.place_order_from_checkout(${normalized.checkout_session_id}, ${tx.json(
@@ -60,38 +91,36 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
             )})`;
             return 'order_placed';
           case 'order.balance_paid':
-            await tx`select sellbase.record_order_payment(${normalized.order_id}, ${tx.json({
-              provider,
-              provider_payment_id: normalized.provider_payment_id,
-              method: normalized.method,
-              amount: normalized.amount,
-              currency: normalized.currency,
-              raw: normalized.raw,
-            } as never)})`;
-            return 'balance_recorded';
+            return recordIssuedOrderPayment(tx, storeId, provider, normalized);
           case 'checkout.expired':
             await tx`select sellbase.release_checkout_session(${normalized.checkout_session_id})`;
             return 'released';
           case 'live_check.paid':
             return 'live_check';
           case 'payment.failed':
-            // The session can no longer be paid: give the stock and time slots back now.
+            // A terminal async failure, not a retriable card decline in an open session.
             await tx`select sellbase.release_checkout_session(${normalized.checkout_session_id})`;
             return 'released';
           case 'checkout.pending':
-            return 'noted'; // deferred payments (OXXO/SPEI) keep their hold until they expire
+            return 'noted'; // keep the hold until a terminal payment event, never just a TTL
         }
       });
       // Deliver files and send the confirmation right away; pg_cron retries if this fails.
       if (outcome === 'order_placed' || outcome === 'balance_recorded') kickJobs(deps);
-      if (outcome === 'live_check' && normalized?.type === 'live_check.paid')
+      // A receipt may have committed before the live-check claim. Revisit duplicates
+      // so unclaimed work recovers; the claim prevents another provider refund attempt.
+      if (
+        (outcome === 'live_check' || outcome === 'duplicate') &&
+        normalized?.type === 'live_check.paid'
+      )
         await completeLiveCheck(deps, storeId, normalized);
       return c.json({ received: true, outcome });
     } catch (error) {
       const known = fromDbError(error);
       if (!known) console.error('[sellbase-webhooks] unexpected error', error);
       const body = toErrorResponse(known ?? error);
-      // 4xx tells the provider not to retry a bad request; 5xx makes it retry later.
+      // Unsuccessful deliveries may be retried by the provider. Checkout validation
+      // rolls back its receipt and local changes; live-check retries revisit their claim.
       const status =
         body.error.code === 'INTERNAL_ERROR' ? 500 : body.error.code === 'UNAUTHORIZED' ? 401 : 400;
       return c.json(body, status);
