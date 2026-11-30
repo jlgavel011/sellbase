@@ -5,6 +5,7 @@ import { fromDbError } from './errors.js';
 import { kickJobs } from './jobs.js';
 import { completeLiveCheck } from './stripe-live.js';
 import { recordCheckoutProviderState } from './checkout-lifecycle.js';
+import { recordIssuedOrderPayment } from './order-payment-links.js';
 
 /**
  * Payment provider webhooks (SPEC §8 step 3). Signature first, then the event id is
@@ -89,41 +90,8 @@ export function createWebhooksApp(deps: Deps, basePath = '/sellbase-webhooks') {
               } as never,
             )})`;
             return 'order_placed';
-          case 'order.balance_paid': {
-            const [order] = await tx<{ currency: string }[]>`
-              select currency::text as currency from sellbase.orders
-               where id = ${normalized.order_id} and store_id = ${storeId} for update`;
-            if (!order) {
-              throw sellbaseError(
-                'NOT_FOUND',
-                'Order not found for this store.',
-                'Check the order metadata in the provider dashboard.',
-              );
-            }
-            if (!Number.isSafeInteger(normalized.amount) || normalized.amount <= 0) {
-              throw sellbaseError(
-                'INVALID_AMOUNT',
-                'The balance payment amount is invalid.',
-                'Reconcile the payment before retrying the event.',
-              );
-            }
-            if (normalized.currency !== order.currency) {
-              throw sellbaseError(
-                'CURRENCY_MISMATCH',
-                'The payment currency does not match this order.',
-                'Reconcile the payment against the order before retrying the event.',
-              );
-            }
-            await tx`select sellbase.record_order_payment(${normalized.order_id}, ${tx.json({
-              provider,
-              provider_payment_id: normalized.provider_payment_id,
-              method: normalized.method,
-              amount: normalized.amount,
-              currency: normalized.currency,
-              raw: normalized.raw,
-            } as never)})`;
-            return 'balance_recorded';
-          }
+          case 'order.balance_paid':
+            return recordIssuedOrderPayment(tx, storeId, provider, normalized);
           case 'checkout.expired':
             await tx`select sellbase.release_checkout_session(${normalized.checkout_session_id})`;
             return 'released';

@@ -394,6 +394,7 @@ export function stripePayments(options: {
             type: 'order.balance_paid',
             provider_event_id: evt.id,
             order_id: obj.metadata.sellbase_order_id,
+            provider_session_id: obj.id,
             provider_payment_id: obj.payment_intent ?? obj.id,
             method: paymentMethodFrom(obj),
             amount: obj.amount_total,

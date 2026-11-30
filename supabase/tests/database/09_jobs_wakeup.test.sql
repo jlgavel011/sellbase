@@ -1,7 +1,7 @@
 -- Capture pg_net requests inside the rolled-back test transaction: no HTTP is sent.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(15);
+select plan(19);
 
 create temp table jobs_requests (
   id bigint generated always as identity,
@@ -84,6 +84,26 @@ insert into sellbase.checkout_sessions (
 select is(pg_temp.invoke_count(), 1::bigint, 'unconfirmed expired Stripe sessions still wake reconciliation');
 update sellbase.checkout_sessions set provider_status = 'complete' where cart_id = '50000000-0000-4000-8000-000000001011';
 select is(pg_temp.invoke_count(), 0::bigint, 'confirmed Stripe sessions do not keep waking jobs');
+
+
+-- A new notification is immediately eligible when its retry timestamp was not
+-- scheduled after its enqueue timestamp, even if the database clock moved back.
+insert into sellbase.notifications (id, store_id, channel, "to", template) values
+  ('60000000-0000-4000-8000-000000001015', '10000000-0000-4000-8000-000000001011',
+   'email', 'buyer@test.dev', 'order_confirmation');
+insert into sellbase.notification_outbox (notification_id, store_id, payload, created_at, next_attempt_at) values
+  ('60000000-0000-4000-8000-000000001015', '10000000-0000-4000-8000-000000001011',
+   '{}', now() + interval '1 hour', now() + interval '1 hour');
+select is(pg_temp.invoke_count(), 1::bigint, 'an immediate initial notification wakes jobs after a clock regression');
+update sellbase.notification_outbox set next_attempt_at = created_at + interval '1 hour'
+ where notification_id = '60000000-0000-4000-8000-000000001015';
+select is(pg_temp.invoke_count(), 0::bigint, 'an explicitly scheduled initial notification still waits until due');
+update sellbase.notification_outbox set attempts = 1, next_attempt_at = created_at
+ where notification_id = '60000000-0000-4000-8000-000000001015';
+select is(pg_temp.invoke_count(), 0::bigint, 'a future notification retry still waits after a clock regression');
+update sellbase.notification_outbox set attempts = 0, locked_at = now()
+ where notification_id = '60000000-0000-4000-8000-000000001015';
+select is(pg_temp.invoke_count(), 0::bigint, 'an active lease still prevents an initial notification from waking jobs');
 
 select ok(not has_function_privilege('anon', 'sellbase.invoke_jobs()', 'execute'), 'anon cannot invoke the scheduler');
 select ok(not has_function_privilege('authenticated', 'sellbase.invoke_jobs()', 'execute'), 'authenticated users cannot invoke the scheduler');

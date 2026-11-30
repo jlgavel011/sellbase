@@ -788,3 +788,68 @@ describe('notification retry payload and tenant boundaries', () => {
     ).toHaveLength(1);
   });
 });
+
+describe('notification delivery across clock regressions', () => {
+  async function queued(kind: 'immediate' | 'scheduled' | 'retry' | 'leased') {
+    const s = await createTestStore();
+    const [notification] = await sql<{ id: string }[]>`
+      insert into sellbase.notifications (store_id, channel, "to", template)
+      values (${s.storeId}, 'email', 'buyer@test.dev', 'order_confirmation') returning id`;
+    const payload: NotifyMessage = {
+      to: 'buyer@test.dev',
+      subject: 'Order confirmation',
+      html: '<p>Order received</p>',
+      text: 'Order received',
+      idempotency_key: `notification-${notification!.id}`,
+    };
+    // Equal future timestamps reproduce an immediately queued message whose
+    // enqueue clock was ahead of the current database clock, without changing it.
+    // A scheduled first delivery deliberately has next_attempt_at > created_at.
+    await sql`
+      insert into sellbase.notification_outbox
+        (notification_id, store_id, payload, attempts, created_at, next_attempt_at, locked_at)
+      values (${notification!.id}, ${s.storeId}, ${sql.json(payload as never)},
+        ${kind === 'retry' ? 1 : 0},
+        ${kind === 'scheduled' ? sql`now()` : sql`now() + interval '1 hour'`},
+        now() + interval '1 hour',
+        ${kind === 'leased' ? sql`now()` : null})`;
+    return { s, notificationId: notification!.id, payload };
+  }
+
+  it('delivers an immediate first notification after the database clock moves backwards', async () => {
+    const { s, notificationId, payload } = await queued('immediate');
+    expect(await runJobs(s.deps, { storeId: s.storeId })).toMatchObject({
+      processed: 0,
+      failed: 0,
+    });
+    expect(s.emails).toEqual([payload]);
+    expect(
+      await sql`select status from sellbase.notifications where id = ${notificationId}`,
+    ).toEqual([{ status: 'sent' }]);
+    expect(
+      await sql`select notification_id from sellbase.notification_outbox where notification_id = ${notificationId}`,
+    ).toHaveLength(0);
+    await runJobs(s.deps, { storeId: s.storeId });
+    expect(s.emails).toHaveLength(1);
+  });
+
+  it.each(['scheduled', 'retry', 'leased'] as const)(
+    'preserves the waiting condition for a %s notification',
+    async (kind) => {
+      const { s, notificationId } = await queued(kind);
+      const state = () => sql`
+        select attempts, created_at, next_attempt_at, locked_at, payload, last_error
+          from sellbase.notification_outbox where notification_id = ${notificationId}`;
+      const before = await state();
+      expect(await runJobs(s.deps, { storeId: s.storeId })).toMatchObject({
+        processed: 0,
+        failed: 0,
+      });
+      expect(s.emails).toHaveLength(0);
+      expect(await state()).toEqual(before);
+      expect(
+        await sql`select status from sellbase.notifications where id = ${notificationId}`,
+      ).toEqual([{ status: 'pending' }]);
+    },
+  );
+});

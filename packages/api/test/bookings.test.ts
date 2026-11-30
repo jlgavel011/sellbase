@@ -40,7 +40,7 @@ async function book(startsAt: string, email = 'cliente@test.dev') {
 async function pay(sessionId: string) {
   const eventId = `evt_${crypto.randomUUID()}`;
   const amount = s.payments.created.at(-1)?.amount_total ?? 0;
-  await sendWebhook(s, {
+  const paid = await sendWebhook(s, {
     id: eventId,
     data: {
       type: 'checkout.paid',
@@ -53,7 +53,10 @@ async function pay(sessionId: string) {
       raw: {},
     },
   });
-  await runJobs(s.deps, { storeId: s.storeId });
+  expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+  expect(paid.body.outcome).toBe('order_placed');
+  const summary = await runJobs(s.deps, { storeId: s.storeId });
+  expect(summary.failed, JSON.stringify(summary)).toBe(0);
 }
 
 beforeAll(async () => {

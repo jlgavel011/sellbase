@@ -447,9 +447,13 @@ async function deliverPendingNotifications(
     if (finalized) summary.failed += 1;
   }
 
+  // A first delivery queued for its creation time is immediately eligible even
+  // after the database clock moves backwards. Explicit future schedules and
+  // retries retain their due time; leases still fence concurrent workers.
   const candidates = await sql<{ notification_id: string; store_id: string }[]>`
     select notification_id, store_id from sellbase.notification_outbox
-     where next_attempt_at <= now() and attempts < ${MAX_ATTEMPTS}
+     where attempts < ${MAX_ATTEMPTS}
+       and (next_attempt_at <= now() or (attempts = 0 and next_attempt_at <= created_at))
        and (locked_at is null or locked_at < now() - interval '5 minutes')
        ${storeId ? sql`and store_id = ${storeId}` : sql``}
      order by next_attempt_at, created_at limit 50`;
@@ -470,7 +474,8 @@ async function deliverPendingNotifications(
          set locked_at = now(), attempts = attempts + 1
        where notification_id = ${candidate.notification_id}
          and store_id = ${candidate.store_id}
-         and next_attempt_at <= now() and attempts < ${MAX_ATTEMPTS}
+         and attempts < ${MAX_ATTEMPTS}
+         and (next_attempt_at <= now() or (attempts = 0 and next_attempt_at <= created_at))
          and (locked_at is null or locked_at < now() - interval '5 minutes')
        returning notification_id, store_id, order_id, payload, attempts`,
     );

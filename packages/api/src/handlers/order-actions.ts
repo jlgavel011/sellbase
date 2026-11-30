@@ -276,6 +276,22 @@ export async function createPaymentLink(
   if (link.mode !== 'redirect') throw new Error('balance links need a redirect checkout');
   await sql.begin(async (tx) => {
     const locked = await lockOrder(tx, storeId, order.id);
+    // The URL is exposed only after its immutable expectation and timeline commit.
+    // A duplicate provider session must never overwrite another issued link.
+    const binding = await tx`
+      insert into sellbase.order_payment_links
+        (provider, provider_session_id, store_id, order_id, expected_amount, currency, expires_at)
+      values
+        (${payments.id}, ${link.provider_session_id}, ${locked.store_id}, ${locked.id},
+         ${value}, ${order.currency}, ${expiresAt})
+      on conflict (provider, provider_session_id) do nothing returning provider_session_id`;
+    if (binding.length === 0) {
+      throw sellbaseError(
+        'VALIDATION_ERROR',
+        'The provider returned a session already bound to an issued payment link.',
+        'Reconcile the original provider session before creating another link; do not overwrite its binding.',
+      );
+    }
     await timeline(
       tx,
       locked,

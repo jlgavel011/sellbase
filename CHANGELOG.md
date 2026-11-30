@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Immediate notifications:** first confirmations and booking notices remain deliverable after the database clock moves backwards. Explicit future first-delivery schedules, retry backoff and active worker leases retain their waiting rules.
+
+- **Order payment links:** balance and manual-order payments must match a stored issued provider session, order, exact amount and currency. Consumption references the existing payment ledger and rejects unrelated payment IDs; partial links and delayed valid completions remain supported.
+
 - **Hosted API tokens:** the SDK sends existing `sb_live_…` tokens as `Authorization: Sellbase …`, avoiding Supabase gateways' reserved `Bearer sb_…` API-key handling. Staff session JWTs continue to use `Bearer`. Existing token values, hashes, scopes, expiry, and revocation remain valid.
 
 - **Stripe reconnects:** reconnecting refuses unresolved live checks before changing credentials or clearing their evidence. Accepted credential replacement resets completed verification inside the same transaction, so later provider testing cannot erase a newer check. The `live_check` config field is reserved for the server.
@@ -20,6 +24,10 @@
 - **shadcn registry:** `npx shadcn add https://jlgavel011.github.io/sellbase/r/store.json`, or one component at a time.
 
 ### What your agent should review
+
+- Apply migration **0015** with the matching API and jobs worker code so immediate initial notification delivery and scheduler wake-up share the same clock-regression rule. Schema version `0015` is required by the doctor. Retry delays, active leases and provider idempotency are unchanged. See [immediate notification delivery](docs/decisions/0021-immediate-notification-delivery.md).
+
+- Apply migration **0014** and deploy its API and webhook handlers together while balance-link issuance and old/in-flight webhook effects are quiesced. The doctor expects schema `0015` after the notification scheduler update. Legacy links have no trustworthy saved binding: reconcile already-paid sessions and retire unpaid old sessions before issuing replacements; do not backfill from event metadata or clear consumed payment references. See [order payment-link binding](docs/decisions/0020-order-payment-link-binding.md) for mixed-version and provider-create recovery boundaries.
 
 - Upgrade the API before updating SDK/CLI/MCP clients, then restart agents. Direct HTTP callers must use `Authorization: Sellbase <existing sb_live_… token>`; use `Bearer` for staff JWTs. No token rotation or database migration is needed. Legacy Bearer API tokens remain accepted by direct/local API deployments, but may be rejected by a hosted gateway. Keep `verify_jwt = false` for the Sellbase API's own authentication. See [API-token authorization](docs/decisions/0019-api-token-authorization.md).
 

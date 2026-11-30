@@ -87,6 +87,7 @@ export type NormalizedPaymentEvent =
       type: 'order.balance_paid';
       provider_event_id: string;
       order_id: string;
+      provider_session_id: string;
       provider_payment_id: string;
       method: PaymentMethod;
       amount: number;

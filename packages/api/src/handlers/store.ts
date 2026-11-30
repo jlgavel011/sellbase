@@ -15,7 +15,7 @@ import {
 } from '../stripe-live.js';
 
 /** Latest migration this API version expects (`sellbase.schema_version`). */
-export const EXPECTED_SCHEMA_VERSION = '0013';
+export const EXPECTED_SCHEMA_VERSION = '0015';
 
 /** Providers that can be connected, with the kind of integration and how to test them. */
 const PROVIDERS = {

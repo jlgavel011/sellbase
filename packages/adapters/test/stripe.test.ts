@@ -327,6 +327,7 @@ describe('stripePayments', () => {
     ).toMatchObject({
       type: 'order.balance_paid',
       order_id: 'order-1',
+      provider_session_id: 'cs_2',
       amount: 50000,
       currency: 'MXN',
     });
